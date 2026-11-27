@@ -479,6 +479,169 @@ describe('Usage Metering, Aggregation & Tiered Billing Integration Tests (Phase 
       const primaryAfter = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
       expect(primaryAfter!.balanceMinor).toBe(balanceBefore - 1000n);
     });
+
+    it('idempotently recovers from interrupted usage record update during aggregate settlement without duplicate charges', async () => {
+      // Restore ample credit limit
+      await tenantModels.Account.updateOne(
+        { accountRef: 'PRIMARY' },
+        { $set: { creditLimitMinor: 100000n } }
+      );
+
+      const primaryBefore = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const balanceBefore = primaryBefore!.balanceMinor;
+
+      // 1. Ingest 2 unbilled usage records
+      const pathRecord = '/api/v1/usage/record';
+      const body1 = {
+        resource: 'compute_minutes',
+        units: 50,
+        idempotencyKey: 'buffered_recovery_001',
+        settleImmediately: false,
+      };
+      const body2 = {
+        resource: 'compute_minutes',
+        units: 50,
+        idempotencyKey: 'buffered_recovery_002',
+        settleImmediately: false,
+      };
+
+      const res1 = await request(app)
+        .post(pathRecord)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', pathRecord, body1))
+        .send(body1);
+      expect(res1.status).toBe(201);
+
+      const res2 = await request(app)
+        .post(pathRecord)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', pathRecord, body2))
+        .send(body2);
+      expect(res2.status).toBe(201);
+
+      // Total cost = 50*10 + 50*10 = 1000 minor units
+      const pathSettle = '/api/v1/usage/aggregate-and-settle';
+      const settleBody = { resource: 'compute_minutes', idempotencyKey: 'settle_retry_recovery_001' };
+
+      // 2. First settlement invocation
+      const resSettle1 = await request(app)
+        .post(pathSettle)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', pathSettle, settleBody))
+        .send(settleBody);
+
+      expect(resSettle1.status).toBe(200);
+      expect(resSettle1.body.settledCount).toBe(2);
+      expect(resSettle1.body.totalAmountMinor).toBe(1000);
+      const originalTxnId = resSettle1.body.transaction._id;
+
+      // Balance was debited once
+      const primaryAfterFirst = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      expect(primaryAfterFirst!.balanceMinor).toBe(balanceBefore - 1000n);
+
+      // 3. Simulate failure scenario: usage records remain unbilled in DB (as if updateMany failed)
+      await tenantModels.UsageRecord.updateMany(
+        { idempotencyKey: { $in: ['buffered_recovery_001', 'buffered_recovery_002'] } },
+        { $set: { billed: false }, $unset: { transactionId: 1 } }
+      );
+
+      // 4. Retry settlement with the exact same idempotencyKey
+      const resSettle2 = await request(app)
+        .post(pathSettle)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', pathSettle, settleBody))
+        .send(settleBody);
+
+      expect(resSettle2.status).toBe(200);
+      expect(resSettle2.body.settledCount).toBe(2);
+      expect(resSettle2.body.totalAmountMinor).toBe(1000);
+      expect(resSettle2.body.transaction._id).toBe(originalTxnId);
+
+      // Balance MUST NOT be debited again
+      const primaryAfterSecond = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      expect(primaryAfterSecond!.balanceMinor).toBe(balanceBefore - 1000n);
+
+      // Usage records MUST be recovered and marked as billed
+      const rec1 = await tenantModels.UsageRecord.findOne({ idempotencyKey: 'buffered_recovery_001' });
+      const rec2 = await tenantModels.UsageRecord.findOne({ idempotencyKey: 'buffered_recovery_002' });
+      expect(rec1!.billed).toBe(true);
+      expect(rec1!.transactionId?.toString()).toBe(originalTxnId);
+      expect(rec2!.billed).toBe(true);
+      expect(rec2!.transactionId?.toString()).toBe(originalTxnId);
+
+      // Exactly ONE transaction document exists for this settlement
+      const txnCount = await tenantModels.Transaction.countDocuments({
+        idempotencyKey: `settle:${tenantAlphaOrgId}:settle_retry_recovery_001`,
+      });
+      expect(txnCount).toBe(1);
+    });
+
+    it('supports deterministic batch settlement replay when no explicit idempotencyKey is supplied', async () => {
+      // 1. Ingest unbilled record
+      const pathRecord = '/api/v1/usage/record';
+      const body = {
+        resource: 'compute_minutes',
+        units: 30, // 30 * 10 = 300 minor units
+        idempotencyKey: 'buffered_batch_hash_001',
+        settleImmediately: false,
+      };
+
+      const resRecord = await request(app)
+        .post(pathRecord)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', pathRecord, body))
+        .send(body);
+      expect(resRecord.status).toBe(201);
+
+      const primaryBefore = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const balanceBefore = primaryBefore!.balanceMinor;
+
+      // 2. First settlement without explicit idempotencyKey
+      const pathSettle = '/api/v1/usage/aggregate-and-settle';
+      const settleBody = { resource: 'compute_minutes' };
+
+      const resSettle1 = await request(app)
+        .post(pathSettle)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', pathSettle, settleBody))
+        .send(settleBody);
+
+      expect(resSettle1.status).toBe(200);
+      expect(resSettle1.body.settledCount).toBe(1);
+      expect(resSettle1.body.totalAmountMinor).toBe(300);
+      const originalTxnId = resSettle1.body.transaction._id;
+
+      // Account debited by 300
+      const primaryAfterFirst = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      expect(primaryAfterFirst!.balanceMinor).toBe(balanceBefore - 300n);
+
+      // 3. Simulate failure where usage record was not marked as billed
+      await tenantModels.UsageRecord.updateOne(
+        { idempotencyKey: 'buffered_batch_hash_001' },
+        { $set: { billed: false }, $unset: { transactionId: 1 } }
+      );
+
+      // 4. Retry settlement for the same batch
+      const resSettle2 = await request(app)
+        .post(pathSettle)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', pathSettle, settleBody))
+        .send(settleBody);
+
+      expect(resSettle2.status).toBe(200);
+      expect(resSettle2.body.settledCount).toBe(1);
+      expect(resSettle2.body.totalAmountMinor).toBe(300);
+      expect(resSettle2.body.transaction._id).toBe(originalTxnId);
+
+      // Zero double charge
+      const primaryAfterSecond = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      expect(primaryAfterSecond!.balanceMinor).toBe(balanceBefore - 300n);
+
+      // Record is marked billed
+      const rec = await tenantModels.UsageRecord.findOne({ idempotencyKey: 'buffered_batch_hash_001' });
+      expect(rec!.billed).toBe(true);
+      expect(rec!.transactionId?.toString()).toBe(originalTxnId);
+    });
   });
 
   describe('6. Batch Usage Ingestion (POST /api/v1/usage/batch)', () => {
@@ -522,7 +685,7 @@ describe('Usage Metering, Aggregation & Tiered Billing Integration Tests (Phase 
       expect(res.body.summary).toBeDefined();
       expect(res.body.summary.currency).toBe('USD');
       expect(res.body.summary.totalSpendMinor).toBeGreaterThan(0);
-      expect(res.body.summary.transactionSuccessRate).toBe(83); // 5 POSTED / 6 total transactions = 83%
+      expect(res.body.summary.transactionSuccessRate).toBe(88); // 7 POSTED / 8 total transactions = 88%
       expect(res.body.summary.limitUsedPercent).toBeDefined();
 
       // Spend Over Time

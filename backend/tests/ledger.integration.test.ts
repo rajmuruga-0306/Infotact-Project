@@ -643,9 +643,37 @@ describe('Double-Entry Ledger Engine & ACID Transactions Integration Tests (Phas
       expect(failedRecord).not.toBeNull();
       expect(failedRecord!.status).toBe('FAILED');
       expect(failedRecord!.failureReason).toContain('INSUFFICIENT_FUNDS');
+
+      // Regression test: re-sending request with same idempotency key consistently returns 402 failure error (never spurious 200)
+      const headersRetry1 = signRequest('POST', path, body);
+      const resRetry = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAccessToken}`)
+        .set('Idempotency-Key', 'idem_persisted_failure_007')
+        .set(headersRetry1)
+        .send(body);
+
+      expect(resRetry.status).toBe(402);
+      expect(resRetry.body.error.code).toBe('INSUFFICIENT_FUNDS');
+      expect(resRetry.body.error.message).toContain('INSUFFICIENT_FUNDS');
     });
 
     it('executes X-Simulate-Failure in development/test environment and marks transaction as ROLLED_BACK', async () => {
+      // Ensure ample balance for simulated test charge
+      const currentMonthStr = new Date().toISOString().slice(0, 7);
+      await tenantModels.Account.updateOne(
+        { accountRef: 'PRIMARY' },
+        {
+          $set: {
+            balanceMinor: 50000n,
+            creditLimitMinor: 50000n,
+            monthlyLimitMinor: 10000000n,
+            currentMonth: currentMonthStr,
+            currentMonthSpendMinor: 0n,
+          },
+        }
+      );
+
       const path = '/api/v1/ledger/transactions';
       const body = {
         type: 'charge',
@@ -670,6 +698,33 @@ describe('Double-Entry Ledger Engine & ACID Transactions Integration Tests (Phas
       expect(simRecord).not.toBeNull();
       expect(simRecord!.status).toBe('ROLLED_BACK');
       expect(simRecord!.failureReason).toContain('NETWORK_ERROR');
+
+      // Regression test: retrying a ROLLED_BACK transaction after transient error recovery transitions to POSTED
+      const headersRetry = signRequest('POST', path, body);
+      const resRetry = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAccessToken}`)
+        .set('Idempotency-Key', 'idem_sim_fail_008')
+        .set(headersRetry)
+        .send(body);
+
+
+      expect(resRetry.status).toBe(201);
+      expect(resRetry.body.status).toBe('POSTED');
+
+      // Verify the transaction transitioned from ROLLED_BACK to POSTED
+      const recoveredRecord = await tenantModels.Transaction.findOne({ idempotencyKey: 'idem_sim_fail_008' });
+      expect(recoveredRecord).not.toBeNull();
+      expect(recoveredRecord!.status).toBe('POSTED');
+      expect(recoveredRecord!.failureReason).toBeUndefined();
+
+      // Verify only ONE transaction document exists for this idempotency key
+      const txnCount = await tenantModels.Transaction.countDocuments({ idempotencyKey: 'idem_sim_fail_008' });
+      expect(txnCount).toBe(1);
+
+      // Verify balanced double-entry ledger entries were posted
+      const entries = await tenantModels.LedgerEntry.find({ transactionId: recoveredRecord!._id });
+      expect(entries).toHaveLength(2);
     });
 
     it('strictly rejects X-Simulate-Failure in production environment (400 SIMULATION_PROHIBITED_IN_PRODUCTION)', async () => {
