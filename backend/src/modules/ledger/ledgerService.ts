@@ -30,6 +30,7 @@ export interface ProcessTransactionParams {
   clientIp?: string | undefined;
   requestId?: string | undefined;
   redisClient?: Redis | undefined;
+  metadata?: Record<string, unknown> | undefined;
 }
 
 export class LedgerService {
@@ -64,7 +65,13 @@ export class LedgerService {
           `IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key '${idempotencyKey}' was previously used with a different request payload`
         );
       }
-      return existingBefore;
+      if (existingBefore.status === 'POSTED' || existingBefore.status === 'SUCCEEDED') {
+        return existingBefore;
+      }
+      if (existingBefore.status === 'FAILED') {
+        throw new Error(existingBefore.failureReason || 'TRANSACTION_FAILED: Transaction previously failed');
+      }
+      // If ROLLED_BACK: allow proceeding through to acquire lock and retry
     }
 
     // 3. Acquire Distributed Lock with Heartbeat Watchdog
@@ -80,7 +87,12 @@ export class LedgerService {
             `IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key '${idempotencyKey}' was previously used with a different request payload`
           );
         }
-        return postContest;
+        if (postContest.status === 'POSTED' || postContest.status === 'SUCCEEDED') {
+          return postContest;
+        }
+        if (postContest.status === 'FAILED') {
+          throw new Error(postContest.failureReason || 'TRANSACTION_FAILED: Transaction previously failed');
+        }
       }
       throw new Error(
         `TRANSACTION_IN_FLIGHT: Transaction with idempotency key '${idempotencyKey}' is currently processing`
@@ -107,7 +119,13 @@ export class LedgerService {
             `IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key '${idempotencyKey}' was previously used with a different request payload`
           );
         }
-        return existingUnderLock;
+        if (existingUnderLock.status === 'POSTED' || existingUnderLock.status === 'SUCCEEDED') {
+          return existingUnderLock;
+        }
+        if (existingUnderLock.status === 'FAILED') {
+          throw new Error(existingUnderLock.failureReason || 'TRANSACTION_FAILED: Transaction previously failed');
+        }
+        // If ROLLED_BACK: proceed to execute session and transition record to POSTED
       }
 
       // 5. Start MongoDB ACID Transaction Session with automatic write-conflict retries
@@ -187,24 +205,51 @@ export class LedgerService {
               { session, new: true, upsert: true }
             );
 
-            // Record Transaction inside session
-            const [txn] = await models.Transaction.create(
-              [
+            // Record Transaction inside session (or update if previously ROLLED_BACK)
+            let txn: ITransaction;
+            if (existingUnderLock && existingUnderLock.status === 'ROLLED_BACK') {
+              const updated = await models.Transaction.findOneAndUpdate(
+                { idempotencyKey },
                 {
-                  idempotencyKey,
-                  requestHash,
-                  type: 'charge',
-                  amountMinor,
-                  currency: input.currency,
-                  resource: input.resource,
-                  status: 'POSTED',
-                  signatureKeyId,
-                  createdBy: actorId,
-                  refundedAmountMinor: 0n,
+                  $set: {
+                    status: 'POSTED',
+                    requestHash,
+                    type: 'charge',
+                    amountMinor,
+                    currency: input.currency,
+                    resource: input.resource,
+                    signatureKeyId,
+                    createdBy: actorId,
+                    refundedAmountMinor: 0n,
+                    metadata: params.metadata,
+                    updatedAt: new Date(),
+                  },
+                  $unset: { failureReason: 1 },
                 },
-              ],
-              { session, ordered: true }
-            );
+                { session, new: true }
+              );
+              txn = updated!;
+            } else {
+              const [created] = await models.Transaction.create(
+                [
+                  {
+                    idempotencyKey,
+                    requestHash,
+                    type: 'charge',
+                    amountMinor,
+                    currency: input.currency,
+                    resource: input.resource,
+                    status: 'POSTED',
+                    signatureKeyId,
+                    createdBy: actorId,
+                    refundedAmountMinor: 0n,
+                    metadata: params.metadata,
+                  },
+                ],
+                { session, ordered: true }
+              );
+              txn = created!;
+            }
 
             // Record balanced Double-Entry Lines:
             // 1. DEBIT PRIMARY (balance decreases)
@@ -279,25 +324,53 @@ export class LedgerService {
               { session, new: true, upsert: true }
             );
 
-            // Record Refund Transaction inside session
-            const [txn] = await models.Transaction.create(
-              [
+            // Record Refund Transaction inside session (or update if previously ROLLED_BACK)
+            let txn: ITransaction;
+            if (existingUnderLock && existingUnderLock.status === 'ROLLED_BACK') {
+              const updated = await models.Transaction.findOneAndUpdate(
+                { idempotencyKey },
                 {
-                  idempotencyKey,
-                  requestHash,
-                  type: 'refund',
-                  amountMinor,
-                  currency: input.currency,
-                  resource: input.resource,
-                  status: 'POSTED',
-                  signatureKeyId,
-                  createdBy: actorId,
-                  originalTransactionId: updatedCharge._id,
-                  refundedAmountMinor: 0n,
+                  $set: {
+                    status: 'POSTED',
+                    requestHash,
+                    type: 'refund',
+                    amountMinor,
+                    currency: input.currency,
+                    resource: input.resource,
+                    signatureKeyId,
+                    createdBy: actorId,
+                    originalTransactionId: updatedCharge._id,
+                    refundedAmountMinor: 0n,
+                    metadata: params.metadata,
+                    updatedAt: new Date(),
+                  },
+                  $unset: { failureReason: 1 },
                 },
-              ],
-              { session, ordered: true }
-            );
+                { session, new: true }
+              );
+              txn = updated!;
+            } else {
+              const [created] = await models.Transaction.create(
+                [
+                  {
+                    idempotencyKey,
+                    requestHash,
+                    type: 'refund',
+                    amountMinor,
+                    currency: input.currency,
+                    resource: input.resource,
+                    status: 'POSTED',
+                    signatureKeyId,
+                    createdBy: actorId,
+                    originalTransactionId: updatedCharge._id,
+                    refundedAmountMinor: 0n,
+                    metadata: params.metadata,
+                  },
+                ],
+                { session, ordered: true }
+              );
+              txn = created!;
+            }
 
             // Record balanced Double-Entry Lines:
             // 1. CREDIT PRIMARY (customer balance credited)
@@ -371,22 +444,29 @@ export class LedgerService {
         const failureStatus = isSimulationOrDbError ? 'ROLLED_BACK' : 'FAILED';
 
         try {
-          await models.Transaction.create({
-            idempotencyKey,
-            requestHash,
-            type: input.type,
-            amountMinor,
-            currency: input.currency,
-            resource: input.resource,
-            status: failureStatus,
-            failureReason: errMsg,
-            signatureKeyId,
-            createdBy: actorId,
-            originalTransactionId: input.originalTransactionId ? new Types.ObjectId(input.originalTransactionId) : undefined,
-            refundedAmountMinor: 0n,
-          });
+          await models.Transaction.findOneAndUpdate(
+            { idempotencyKey },
+            {
+              $set: {
+                requestHash,
+                type: input.type,
+                amountMinor,
+                currency: input.currency,
+                resource: input.resource,
+                status: failureStatus,
+                failureReason: errMsg,
+                signatureKeyId,
+                createdBy: actorId,
+                originalTransactionId: input.originalTransactionId ? new Types.ObjectId(input.originalTransactionId) : undefined,
+                refundedAmountMinor: 0n,
+                metadata: params.metadata,
+                updatedAt: new Date(),
+              },
+            },
+            { upsert: true, new: true }
+          );
         } catch {
-          // If already inserted or concurrent record exists
+          // If concurrent insert occurred
         }
 
         throw err;

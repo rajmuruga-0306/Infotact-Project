@@ -108,6 +108,12 @@ export class UsageController {
     try {
       const input = aggregateAndSettleSchema.parse(req.body);
 
+      const headerIdempotencyKey =
+        (req.headers['idempotency-key'] as string) || (req.headers['x-idempotency-key'] as string);
+      if (headerIdempotencyKey && !input.idempotencyKey) {
+        input.idempotencyKey = headerIdempotencyKey.trim();
+      }
+
       if (!req.tenant) {
         res.status(500).json({
           error: {

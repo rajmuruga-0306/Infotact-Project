@@ -249,7 +249,7 @@ export class UsageService {
     const { input, actorId, orgId, signatureKeyId, models, requestId, clientIp, redisClient = getRedisClient() } = params;
 
     // Acquire lock on billing settlement
-    const settleLockKey = `lock:settle:${orgId}:${input.resource || 'all'}`;
+    const settleLockKey = `lock:settle:${orgId}:${input.idempotencyKey || input.resource || 'all'}`;
     const settleLock = await acquireDistributedLock(settleLockKey, 30000, redisClient);
 
     if (!settleLock.acquired) {
@@ -257,6 +257,13 @@ export class UsageService {
     }
 
     try {
+      // 1. Check if a settlement transaction already exists for this idempotencyKey (retry recovery)
+      let existingTxn: ITransaction | null = null;
+      if (input.idempotencyKey) {
+        const checkKey = `settle:${orgId}:${input.idempotencyKey}`;
+        existingTxn = await models.Transaction.findOne({ idempotencyKey: checkKey });
+      }
+
       const filter: Record<string, unknown> = { billed: false };
       if (input.resource) {
         filter.resource = input.resource;
@@ -265,6 +272,24 @@ export class UsageService {
         filter.ts = {};
         if (input.startDate) (filter.ts as Record<string, unknown>).$gte = new Date(input.startDate);
         if (input.endDate) (filter.ts as Record<string, unknown>).$lte = new Date(input.endDate);
+      }
+
+      // If an existing POSTED settlement transaction exists, recover any unbilled records that belonged to it
+      if (existingTxn && existingTxn.status === 'POSTED') {
+        const settledRecordIds = (existingTxn.metadata?.settledRecordIds as string[]) || [];
+        if (settledRecordIds.length > 0) {
+          await models.UsageRecord.updateMany(
+            { _id: { $in: settledRecordIds }, billed: false },
+            { $set: { billed: true, transactionId: existingTxn._id } }
+          );
+        }
+        return {
+          settledCount: settledRecordIds.length > 0
+            ? settledRecordIds.length
+            : await models.UsageRecord.countDocuments({ transactionId: existingTxn._id }),
+          totalAmountMinor: serializeMinorUnit(existingTxn.amountMinor),
+          transaction: existingTxn,
+        };
       }
 
       const unbilledRecords = await models.UsageRecord.find(filter);
@@ -281,7 +306,14 @@ export class UsageService {
       let postedTxn: ITransaction | null = null;
 
       if (totalCostMinor > 0n) {
-        const txnIdempotencyKey = `settle:${orgId}:${new Date().toISOString()}:${randomUUID()}`;
+        const sortedIds = unbilledRecords.map((r) => r._id.toString()).sort();
+        const batchHash = createHash('sha256').update(sortedIds.join(',')).digest('hex');
+
+        // Deterministic idempotency key: uses client-supplied key if available, else batch digest
+        const txnIdempotencyKey = input.idempotencyKey
+          ? `settle:${orgId}:${input.idempotencyKey}`
+          : `settle:${orgId}:batch_${batchHash}`;
+
         const requestHash = createHash('sha256')
           .update(JSON.stringify({ unbilledCount: unbilledRecords.length, totalCostMinor: totalCostMinor.toString() }))
           .digest('hex');
@@ -302,6 +334,9 @@ export class UsageService {
           clientIp,
           requestId,
           redisClient,
+          metadata: {
+            settledRecordIds: sortedIds,
+          },
         });
 
         // Mark records as billed with the transaction ID

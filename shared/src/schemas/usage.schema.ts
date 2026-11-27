@@ -33,6 +33,7 @@ export const aggregateAndSettleSchema = z
     resource: z.string().min(1).max(100).optional(),
     startDate: z.string().datetime().optional(),
     endDate: z.string().datetime().optional(),
+    idempotencyKey: z.string().min(1).max(100).optional(),
   })
   .strict();
 
