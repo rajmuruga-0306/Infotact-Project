@@ -783,4 +783,244 @@ describe('Usage Metering, Aggregation & Tiered Billing Integration Tests (Phase 
       expect(alphaDirect).toHaveLength(0);
     });
   });
+
+  describe('10. Redis Concurrency Lock & Idempotency Reliability', () => {
+    it('rejects usage metering when Redis lock is held by another process (409 CONCURRENT_METERING_IN_PROGRESS)', async () => {
+      const lockKey = `lock:meter:${tenantAlphaOrgId}:storage_gb`;
+      // Manually simulate another concurrent process holding the Redis lock
+      const lockAcquired = await redisClient.set(lockKey, 'simulated_concurrent_lock_holder', 'PX', 10000, 'NX');
+      expect(lockAcquired).toBe('OK');
+
+      const primaryBefore = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const balanceBefore = primaryBefore!.balanceMinor;
+      const txnCountBefore = await tenantModels.Transaction.countDocuments();
+      const usageCountBefore = await tenantModels.UsageRecord.countDocuments({ resource: 'storage_gb' });
+
+      try {
+        const path = '/api/v1/usage/record';
+        const body = {
+          resource: 'storage_gb',
+          units: 50,
+          idempotencyKey: 'meter_lock_contention_001',
+          settleImmediately: true,
+        };
+        const headers = signRequestAlpha('POST', path, body);
+
+        const res = await request(app)
+          .post(path)
+          .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+          .set(headers)
+          .send(body);
+
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe('CONCURRENT_METERING_IN_PROGRESS');
+
+        // Verify no usage record persisted
+        const usageCountAfter = await tenantModels.UsageRecord.countDocuments({ resource: 'storage_gb' });
+        expect(usageCountAfter).toBe(usageCountBefore);
+
+        // Verify no transaction posted
+        const txnCountAfter = await tenantModels.Transaction.countDocuments();
+        expect(txnCountAfter).toBe(txnCountBefore);
+
+        // Verify balance strictly untouched
+        const primaryAfter = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+        expect(primaryAfter!.balanceMinor).toBe(balanceBefore);
+      } finally {
+        // Release simulated lock
+        await redisClient.del(lockKey);
+      }
+    });
+
+    it('safely releases Redis lock allowing subsequent metering operations to proceed immediately', async () => {
+      // With lock released, metering for storage_gb must succeed
+      const path = '/api/v1/usage/record';
+      const body = {
+        resource: 'storage_gb',
+        units: 50, // 50 * 20 = 1,000 minor units
+        idempotencyKey: 'meter_lock_released_002',
+        settleImmediately: true,
+      };
+      const headers = signRequestAlpha('POST', path, body);
+
+      const res = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(headers)
+        .send(body);
+
+      expect(res.status).toBe(201);
+      expect(res.body.usageRecord.resource).toBe('storage_gb');
+      expect(res.body.usageRecord.costMinor).toBe(1000);
+      expect(res.body.transaction.status).toBe('POSTED');
+
+      // Verify lock was released in Redis (no lingering lock key)
+      const lockKey = `lock:meter:${tenantAlphaOrgId}:storage_gb`;
+      const lockVal = await redisClient.get(lockKey);
+      expect(lockVal).toBeNull();
+    });
+
+    it('rejects duplicate idempotency key when payload differs (409 IDEMPOTENCY_PAYLOAD_MISMATCH)', async () => {
+      // First: create usage record with 50 units of storage_gb
+      const path = '/api/v1/usage/record';
+      const bodyOriginal = {
+        resource: 'storage_gb',
+        units: 50,
+        idempotencyKey: 'meter_payload_mismatch_003',
+        settleImmediately: true,
+      };
+      const headersOriginal = signRequestAlpha('POST', path, bodyOriginal);
+
+      const resOriginal = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(headersOriginal)
+        .send(bodyOriginal);
+      expect(resOriginal.status).toBe(201);
+
+      const primaryBefore = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const balanceBefore = primaryBefore!.balanceMinor;
+
+      // Second: re-send with same idempotency key but DIFFERENT units (150 units)
+      const bodyConflicting = {
+        resource: 'storage_gb',
+        units: 150,
+        idempotencyKey: 'meter_payload_mismatch_003',
+        settleImmediately: true,
+      };
+      const headersConflicting = signRequestAlpha('POST', path, bodyConflicting);
+
+      const resConflicting = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(headersConflicting)
+        .send(bodyConflicting);
+
+      expect(resConflicting.status).toBe(409);
+      expect(resConflicting.body.error.code).toBe('IDEMPOTENCY_PAYLOAD_MISMATCH');
+
+      // Balance must NOT have been deducted a second time
+      const primaryAfter = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      expect(primaryAfter!.balanceMinor).toBe(balanceBefore);
+    });
+
+    it('consistently returns original usage record and transaction on exact replay without duplicate debit', async () => {
+      const primaryBefore = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const balanceBefore = primaryBefore!.balanceMinor;
+
+      const path = '/api/v1/usage/record';
+      const body = {
+        resource: 'storage_gb',
+        units: 50,
+        idempotencyKey: 'meter_payload_mismatch_003', // Replay identical payload
+        settleImmediately: true,
+      };
+      const headers = signRequestAlpha('POST', path, body);
+
+      const res = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(headers)
+        .send(body);
+
+      expect(res.status).toBe(201);
+      expect(res.body.usageRecord.idempotencyKey).toBe('meter_payload_mismatch_003');
+      expect(res.body.usageRecord.units).toBe(50);
+
+      // Financial balance remains unchanged
+      const primaryAfter = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      expect(primaryAfter!.balanceMinor).toBe(balanceBefore);
+    });
+
+    it('maintains strict ledger balance and double-entry consistency after a failed over-limit operation', async () => {
+      // Set credit limit lower than simulated charge
+      const primaryBefore = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const balanceBefore = primaryBefore!.balanceMinor;
+
+      const path = '/api/v1/usage/record';
+      const body = {
+        resource: 'storage_gb',
+        units: 500000, // 500,000 * 20 = 10,000,000 cents ($100,000) exceeds primary balance + credit limit!
+        idempotencyKey: 'meter_failed_limit_004',
+        settleImmediately: true,
+      };
+      const headers = signRequestAlpha('POST', path, body);
+
+      const res = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(headers)
+        .send(body);
+
+      expect(res.status).toBe(402);
+      expect(res.body.error.code).toBe('INSUFFICIENT_FUNDS');
+
+      // 1. Verify no billed UsageRecord was created
+      const unbilledOrBilled = await tenantModels.UsageRecord.findOne({ idempotencyKey: 'meter_failed_limit_004' });
+      expect(unbilledOrBilled).toBeNull();
+
+      // 2. Verify account balances remain exactly as before
+      const primaryAfter = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const clearingAfter = await tenantModels.Account.findOne({ accountRef: VIRTUAL_CLEARING_ACCOUNT });
+      expect(primaryAfter!.balanceMinor).toBe(balanceBefore);
+
+      // 3. Double-entry zero-sum invariant holds
+      expect(primaryAfter!.balanceMinor + clearingAfter!.balanceMinor).toBe(0n);
+
+      // 4. Verify lock was safely released and not stuck
+      const lockKey = `lock:meter:${tenantAlphaOrgId}:storage_gb`;
+      const lockVal = await redisClient.get(lockKey);
+      expect(lockVal).toBeNull();
+    });
+
+    it('handles concurrent usage requests safely without double-counting or breaking ledger balance invariant', async () => {
+      const primaryBefore = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const clearingBefore = await tenantModels.Account.findOne({ accountRef: VIRTUAL_CLEARING_ACCOUNT });
+
+      const path = '/api/v1/usage/record';
+
+      // Fire 4 concurrent requests for compute_minutes with distinct idempotency keys
+      const promises = [1, 2, 3, 4].map((i) => {
+        const body = {
+          resource: 'compute_minutes',
+          units: 25, // 25 * 10 = 250 minor units
+          idempotencyKey: `meter_concurrent_${i}_005`,
+          settleImmediately: true,
+        };
+        const headers = signRequestAlpha('POST', path, body);
+        return request(app)
+          .post(path)
+          .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+          .set(headers)
+          .send(body);
+      });
+
+      const results = await Promise.all(promises);
+
+      // Every response must be either 201 (processed) or 409 (serialized/lock held)
+      let successfulCount = 0;
+      for (const res of results) {
+        expect([201, 409]).toContain(res.status);
+        if (res.status === 201) {
+          successfulCount++;
+          expect(res.body.transaction.status).toBe('POSTED');
+        }
+      }
+
+      // At least 1 request must have succeeded
+      expect(successfulCount).toBeGreaterThanOrEqual(1);
+
+      // Verify that every posted transaction has balanced double-entry entries
+      const primaryAfter = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const clearingAfter = await tenantModels.Account.findOne({ accountRef: VIRTUAL_CLEARING_ACCOUNT });
+
+      // Exactly successfulCount * 250 debited
+      const totalDebited = BigInt(successfulCount * 250);
+      expect(primaryAfter!.balanceMinor).toBe(primaryBefore!.balanceMinor - totalDebited);
+      expect(clearingAfter!.balanceMinor).toBe(clearingBefore!.balanceMinor + totalDebited);
+
+      // Double-entry invariant strictly preserved
+      expect(primaryAfter!.balanceMinor + clearingAfter!.balanceMinor).toBe(0n);
+    });
+  });
 });
