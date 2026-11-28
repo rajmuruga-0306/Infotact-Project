@@ -25,6 +25,7 @@ export interface TenantConnectionManagerOptions {
 
 export class TenantConnectionManager {
   private pool = new Map<string, PooledTenantConnection>();
+  private inFlightConnections = new Map<string, Promise<PooledTenantConnection>>();
   private maxConnections: number;
   private idleTimeoutMs: number;
   private baseClusterUri: string;
@@ -50,7 +51,7 @@ export class TenantConnectionManager {
 
   /**
    * Acquires or creates an isolated MongoDB connection for the given tenant.
-   * Updates LRU recency timestamp.
+   * Updates LRU recency timestamp. Deduplicates concurrent in-flight acquisitions.
    */
   async acquireConnection(org: TenantOrgInfo): Promise<PooledTenantConnection> {
     const orgId = typeof org._id === 'string' ? org._id : org._id.toString();
@@ -66,12 +67,31 @@ export class TenantConnectionManager {
       return existing;
     }
 
-    // 2. If pool is saturated, evict the least recently used idle connection
+    // 2. If connection is already currently initializing in-flight, await and share it
+    const inFlight = this.inFlightConnections.get(orgId);
+    if (inFlight) {
+      const pooled = await inFlight;
+      pooled.lastAccessedAt = Date.now();
+      pooled.activeOperations++;
+      return pooled;
+    }
+
+    const connectPromise = this.doAcquireConnection(org, orgId);
+    this.inFlightConnections.set(orgId, connectPromise);
+    try {
+      return await connectPromise;
+    } finally {
+      this.inFlightConnections.delete(orgId);
+    }
+  }
+
+  private async doAcquireConnection(org: TenantOrgInfo, orgId: string): Promise<PooledTenantConnection> {
+    // 1. If pool is saturated, evict the least recently used idle connection
     if (this.pool.size >= this.maxConnections) {
       await this.evictLruConnection();
     }
 
-    // 3. Connect to tenant database
+    // 2. Connect to tenant database
     const targetUri = org.dbUri || this.baseClusterUri;
     const conn = mongoose.createConnection(targetUri, {
       dbName: org.dbName,
@@ -84,7 +104,7 @@ export class TenantConnectionManager {
     // Await connection readiness
     await conn.asPromise();
 
-    // 4. Initialize tenant models bound to this connection and pre-create collections/indexes
+    // 3. Initialize tenant models bound to this connection and pre-create collections/indexes
     const models = getTenantModels(conn);
     await Promise.all([
       models.Account.init(),
@@ -92,8 +112,11 @@ export class TenantConnectionManager {
       models.LedgerEntry.init(),
       models.UsageRecord.init(),
       models.TenantAuditLog.init(),
-      models.initializeAccounts(),
     ]);
+
+    // 4. Initialize tenant primary and clearing accounts sequentially after indexes exist
+    // Provides $1,000.00 (100,000 minor units) credit buffer and $100,000.00 monthly quota
+    await models.initializeAccounts('USD', 100000, 10000000);
 
     const pooled: PooledTenantConnection = {
       orgId,

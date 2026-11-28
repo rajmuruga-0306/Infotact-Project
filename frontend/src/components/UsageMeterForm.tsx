@@ -70,17 +70,20 @@ export const UsageMeterForm: React.FC = () => {
         metadata: { source: 'dashboard_playground' },
       });
     },
-    onSuccess: (data) => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['balance'] });
       queryClient.invalidateQueries({ queryKey: ['transactions'] });
       queryClient.invalidateQueries({ queryKey: ['analytics'] });
       queryClient.invalidateQueries({ queryKey: ['usageRecords'] });
 
-      const costStr = (Number(data.tierCalculation.totalCostMinor) / 100).toFixed(2);
+      const costMinor = data.usageRecord?.costMinor ?? data.tierCalculation?.totalCostMinor ?? 0;
+      const costStr = (Number(costMinor) / 100).toFixed(2);
+      const isSettled = data.usageRecord?.billed || data.settled || !!data.transaction;
+      const txId = data.transaction?._id?.toString() || data.transactionId;
       setFeedback({
         type: 'success',
-        message: data.settled
-          ? `Settled $${costStr} for ${units} ${resource} (TX: ${data.transaction?._id?.substring(0, 8)}...)`
+        message: isSettled
+          ? `Settled $${costStr} for ${units} ${resource} ${txId ? `(TX: ${txId.substring(0, 8)}...)` : ''}`
           : `Ingested ${units} unbilled ${resource} units ($${costStr} accrued)`,
       });
     },

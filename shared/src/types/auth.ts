@@ -40,6 +40,7 @@ export interface LoginResponse {
     name: string;
     slug: string;
     role: UserRole;
+    keyId?: string;
   };
 }
 

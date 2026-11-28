@@ -119,29 +119,52 @@ export async function initializeTenantAccounts(
   // 1. Primary Tenant Account
   let primary = await Account.findOne({ accountRef: 'PRIMARY' });
   if (!primary) {
-    primary = await Account.create({
-      accountRef: 'PRIMARY',
-      balanceMinor: 0n,
-      creditLimitMinor: BigInt(creditLimitMinor),
-      monthlyLimitMinor: BigInt(monthlyLimitMinor),
-      currentMonth,
-      currentMonthSpendMinor: 0n,
-      currency,
-    });
+    try {
+      primary = await Account.create({
+        accountRef: 'PRIMARY',
+        balanceMinor: 0n,
+        creditLimitMinor: BigInt(creditLimitMinor),
+        monthlyLimitMinor: BigInt(monthlyLimitMinor),
+        currentMonth,
+        currentMonthSpendMinor: 0n,
+        currency,
+      });
+    } catch (err: any) {
+      if (err.code === 11000 || err.name === 'MongoServerError') {
+        primary = await Account.findOne({ accountRef: 'PRIMARY' });
+      } else {
+        throw err;
+      }
+    }
   }
 
   // 2. Virtual Clearing Account (counterpart in double-entry)
   let virtualClearing = await Account.findOne({ accountRef: VIRTUAL_CLEARING_ACCOUNT });
   if (!virtualClearing) {
-    virtualClearing = await Account.create({
-      accountRef: VIRTUAL_CLEARING_ACCOUNT,
-      balanceMinor: 0n,
-      creditLimitMinor: 0n,
-      monthlyLimitMinor: 0n,
-      currentMonth,
-      currentMonthSpendMinor: 0n,
-      currency,
-    });
+    try {
+      virtualClearing = await Account.create({
+        accountRef: VIRTUAL_CLEARING_ACCOUNT,
+        balanceMinor: 0n,
+        creditLimitMinor: 0n,
+        monthlyLimitMinor: 0n,
+        currentMonth,
+        currentMonthSpendMinor: 0n,
+        currency,
+      });
+    } catch (err: any) {
+      if (err.code === 11000 || err.name === 'MongoServerError') {
+        virtualClearing = await Account.findOne({ accountRef: VIRTUAL_CLEARING_ACCOUNT });
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  if (!primary) {
+    throw new Error('FAILED_TO_INITIALIZE_PRIMARY_ACCOUNT');
+  }
+  if (!virtualClearing) {
+    throw new Error('FAILED_TO_INITIALIZE_CLEARING_ACCOUNT');
   }
 
   return { primary, virtualClearing };

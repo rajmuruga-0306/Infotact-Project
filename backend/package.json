@@ -5,11 +5,12 @@
   "type": "module",
   "main": "./dist/server.js",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node -e \"const fs = require('fs'); fs.cpSync('src/redis/lua', 'dist/redis/lua', {recursive: true});\"",
     "typecheck": "tsc --noEmit",
     "lint": "exit 0",
     "test": "vitest run",
     "dev": "tsx watch src/server.ts",
+    "dev:local": "tsx scripts/dev-runner.ts",
     "start": "node dist/server.js",
     "keys:generate": "tsx scripts/generate-keys.ts",
     "keys:tenant": "tsx scripts/generate-tenant-keys.ts"

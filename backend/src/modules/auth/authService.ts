@@ -140,7 +140,9 @@ export class AuthService {
         },
       };
     } catch (err: unknown) {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       throw err;
     } finally {
       await session.endSession();
@@ -176,7 +178,7 @@ export class AuthService {
     const memberships = await this.models.OrganizationMembership.find({
       userId: user._id,
       status: 'ACTIVE',
-    }).populate<{ orgId: { _id: string; name: string; slug: string; status: string } }>('orgId');
+    }).populate<{ orgId: { _id: string; name: string; slug: string; status: string; keyId: string } }>('orgId');
 
     if (!memberships.length || !memberships[0] || !memberships[0].orgId) {
       throw new Error('NO_ACTIVE_MEMBERSHIP: User does not belong to any active organization');
@@ -237,6 +239,7 @@ export class AuthService {
         name: org.name,
         slug: org.slug,
         role: primaryMembership.role,
+        keyId: org.keyId,
       },
     };
   }
@@ -411,7 +414,7 @@ export class AuthService {
     const memberships = await this.models.OrganizationMembership.find({
       userId,
       status: 'ACTIVE',
-    }).populate<{ orgId: { _id: string; name: string; slug: string; status: string } }>('orgId');
+    }).populate<{ orgId: { _id: string; name: string; slug: string; status: string; keyId?: string } }>('orgId');
 
     const activeOrgs = memberships
       .filter((m) => m.orgId && m.orgId.status === 'ACTIVE')
@@ -420,6 +423,7 @@ export class AuthService {
         name: m.orgId.name,
         slug: m.orgId.slug,
         role: m.role,
+        keyId: m.orgId.keyId,
         isCurrent: m.orgId._id.toString() === currentOrgId,
       }));
 

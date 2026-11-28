@@ -15,7 +15,7 @@ import { IUsageRecord } from '../../models/tenant/UsageRecord.js';
 import { ITransaction } from '../../models/tenant/Transaction.js';
 import { ledgerService, LedgerService } from '../ledger/ledgerService.js';
 import { defaultPricingEngine, PricingEngine } from './pricingEngine.js';
-import { acquireDistributedLock, releaseDistributedLock } from '../../redis/lock.js';
+import { acquireDistributedLock, releaseDistributedLock, startLockWatchdog } from '../../redis/lock.js';
 import { getRedisClient } from '../../redis/client.js';
 import { broadcastUsageUpdated } from '../../websocket/index.js';
 
@@ -90,10 +90,15 @@ export class UsageService {
   async recordUsage(params: RecordUsageParams): Promise<{ usageRecord: IUsageRecord; transaction: ITransaction | null }> {
     const { input, actorId, orgId, signatureKeyId, models, requestId, clientIp, redisClient = getRedisClient() } = params;
 
-    // 1. Idempotency Check
+    // 1. Pre-lock Idempotency Check with Payload Immutability Validation
     if (input.idempotencyKey) {
       const existing = await models.UsageRecord.findOne({ idempotencyKey: input.idempotencyKey });
       if (existing) {
+        if (existing.resource !== input.resource || existing.units !== input.units) {
+          throw new Error(
+            `IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key '${input.idempotencyKey}' was previously used with different parameters (existing resource: ${existing.resource}, units: ${existing.units}; incoming resource: ${input.resource}, units: ${input.units})`
+          );
+        }
         let existingTxn: ITransaction | null = null;
         if (existing.transactionId) {
           existingTxn = await models.Transaction.findById(existing.transactionId);
@@ -104,16 +109,58 @@ export class UsageService {
 
     // 2. Concurrency Lock per Tenant Resource to safely serialize cumulative tier threshold transitions
     const meterLockKey = `lock:meter:${orgId}:${input.resource}`;
-    const meterLock = await acquireDistributedLock(meterLockKey, 10000, redisClient);
+    const meterLock = await acquireDistributedLock(meterLockKey, 15000, redisClient);
 
-    let costMinor: bigint;
-    let rateTierApplied: unknown = null;
+    if (!meterLock.acquired) {
+      // Check if an existing record was saved by the winning concurrent thread (post-contest idempotency)
+      if (input.idempotencyKey) {
+        const postContest = await models.UsageRecord.findOne({ idempotencyKey: input.idempotencyKey });
+        if (postContest) {
+          if (postContest.resource !== input.resource || postContest.units !== input.units) {
+            throw new Error(
+              `IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key '${input.idempotencyKey}' was previously used with different parameters`
+            );
+          }
+          let postContestTxn: ITransaction | null = null;
+          if (postContest.transactionId) {
+            postContestTxn = await models.Transaction.findById(postContest.transactionId);
+          }
+          return { usageRecord: postContest, transaction: postContestTxn };
+        }
+      }
+      throw new Error(
+        `CONCURRENT_METERING_IN_PROGRESS: A metering operation for resource '${input.resource}' in org '${orgId}' is currently in progress`
+      );
+    }
+
+    // Start active heartbeat watchdog to maintain lock lease across DB and ledger operations
+    const watchdog = startLockWatchdog(meterLock.key, meterLock.token, meterLock.ttlMs, undefined, undefined, redisClient);
 
     try {
+      // Post-lock Idempotency re-check (in case record was persisted right before lock acquisition)
+      if (input.idempotencyKey) {
+        const existingUnderLock = await models.UsageRecord.findOne({ idempotencyKey: input.idempotencyKey });
+        if (existingUnderLock) {
+          if (existingUnderLock.resource !== input.resource || existingUnderLock.units !== input.units) {
+            throw new Error(
+              `IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key '${input.idempotencyKey}' was previously used with different parameters`
+            );
+          }
+          let existingTxn: ITransaction | null = null;
+          if (existingUnderLock.transactionId) {
+            existingTxn = await models.Transaction.findById(existingUnderLock.transactionId);
+          }
+          return { usageRecord: existingUnderLock, transaction: existingTxn };
+        }
+      }
+
       // 3. Determine cumulative units in current billing month
       const currentUnits = await this.getCumulativeMonthlyUnits(models, input.resource);
 
       // 4. Calculate tiered cost
+      let costMinor: bigint;
+      let rateTierApplied: unknown = null;
+
       if (input.costMinor !== undefined) {
         costMinor = toBigIntMinor(input.costMinor);
       } else {
@@ -121,90 +168,90 @@ export class UsageService {
         costMinor = calculated.totalCostMinor;
         rateTierApplied = calculated.breakdown;
       }
+
+      let postedTxn: ITransaction | null = null;
+      const shouldSettle = input.settleImmediately !== false;
+
+      // 5. Immediate Settlement via Double-Entry Ledger Engine
+      if (shouldSettle && costMinor > 0n) {
+        const txnIdempotencyKey = input.idempotencyKey
+          ? `txn:meter:${input.idempotencyKey}`
+          : `txn:meter:${randomUUID()}`;
+
+        const requestHash = createHash('sha256')
+          .update(JSON.stringify({ resource: input.resource, units: input.units, costMinor: costMinor.toString() }))
+          .digest('hex');
+
+        postedTxn = await this.ledger.processTransaction({
+          input: {
+            type: 'charge',
+            amountMinor: serializeMinorUnit(costMinor),
+            currency: 'USD',
+            resource: input.resource,
+          },
+          idempotencyKey: txnIdempotencyKey,
+          requestHash,
+          signatureKeyId,
+          actorId,
+          orgId,
+          models,
+          clientIp,
+          requestId,
+          redisClient,
+        });
+      }
+
+      // 6. Persist UsageRecord (WHILE HOLDING THE CONCURRENCY LOCK to prevent race conditions in tier calculation)
+      const usageDoc = new models.UsageRecord({
+        resource: input.resource,
+        units: input.units,
+        costMinor,
+        ts: input.ts ? new Date(input.ts) : new Date(),
+        idempotencyKey: input.idempotencyKey,
+        billed: shouldSettle,
+        transactionId: postedTxn?._id,
+        rateTierApplied,
+        metadata: input.metadata,
+      });
+
+      await usageDoc.save();
+
+      // Broadcast WebSocket usage update
+      try {
+        broadcastUsageUpdated(orgId, {
+          resource: input.resource,
+          units: input.units,
+          costMinor: Number(costMinor),
+          ts: usageDoc.ts.toISOString(),
+        });
+      } catch {
+        // Non-blocking socket broadcast
+      }
+
+      // 7. Write to TenantAuditLog
+      await models.TenantAuditLog.create({
+        ts: new Date(),
+        actorId,
+        action: 'USAGE_RECORDED',
+        requestId,
+        ip: clientIp,
+        outcome: 'SUCCESS',
+        details: {
+          usageRecordId: usageDoc._id.toString(),
+          resource: input.resource,
+          units: input.units,
+          costMinor: serializeMinorUnit(costMinor),
+          billed: shouldSettle,
+          transactionId: postedTxn?._id?.toString(),
+        },
+      });
+
+      return { usageRecord: usageDoc, transaction: postedTxn };
     } finally {
-      if (meterLock.acquired && meterLock.token) {
-        await releaseDistributedLock(meterLockKey, meterLock.token, undefined, redisClient);
+      if (meterLock.token) {
+        await releaseDistributedLock(meterLockKey, meterLock.token, watchdog, redisClient);
       }
     }
-
-    let postedTxn: ITransaction | null = null;
-    const shouldSettle = input.settleImmediately !== false;
-
-    // 5. Immediate Settlement via Double-Entry Ledger Engine
-    if (shouldSettle && costMinor > 0n) {
-      const txnIdempotencyKey = input.idempotencyKey
-        ? `txn:meter:${input.idempotencyKey}`
-        : `txn:meter:${randomUUID()}`;
-
-      const requestHash = createHash('sha256')
-        .update(JSON.stringify({ resource: input.resource, units: input.units, costMinor: costMinor.toString() }))
-        .digest('hex');
-
-      postedTxn = await this.ledger.processTransaction({
-        input: {
-          type: 'charge',
-          amountMinor: serializeMinorUnit(costMinor),
-          currency: 'USD',
-          resource: input.resource,
-        },
-        idempotencyKey: txnIdempotencyKey,
-        requestHash,
-        signatureKeyId,
-        actorId,
-        orgId,
-        models,
-        clientIp,
-        requestId,
-        redisClient,
-      });
-    }
-
-    // 6. Persist UsageRecord
-    const usageDoc = new models.UsageRecord({
-      resource: input.resource,
-      units: input.units,
-      costMinor,
-      ts: input.ts ? new Date(input.ts) : new Date(),
-      idempotencyKey: input.idempotencyKey,
-      billed: shouldSettle,
-      transactionId: postedTxn?._id,
-      rateTierApplied,
-      metadata: input.metadata,
-    });
-
-    await usageDoc.save();
-
-    // Broadcast WebSocket usage update
-    try {
-      broadcastUsageUpdated(orgId, {
-        resource: input.resource,
-        units: input.units,
-        costMinor: Number(costMinor),
-        ts: usageDoc.ts.toISOString(),
-      });
-    } catch {
-      // Non-blocking socket broadcast
-    }
-
-    // 7. Write to TenantAuditLog
-    await models.TenantAuditLog.create({
-      ts: new Date(),
-      actorId,
-      action: 'USAGE_RECORDED',
-      requestId,
-      ip: clientIp,
-      outcome: 'SUCCESS',
-      details: {
-        usageRecordId: usageDoc._id.toString(),
-        resource: input.resource,
-        units: input.units,
-        costMinor: serializeMinorUnit(costMinor),
-        billed: shouldSettle,
-        transactionId: postedTxn?._id?.toString(),
-      },
-    });
-
-    return { usageRecord: usageDoc, transaction: postedTxn };
   }
 
   /**
@@ -255,6 +302,8 @@ export class UsageService {
     if (!settleLock.acquired) {
       throw new Error('CONCURRENT_SETTLEMENT_IN_PROGRESS: A billing settlement run is already in progress for this tenant');
     }
+
+    const watchdog = startLockWatchdog(settleLock.key, settleLock.token, settleLock.ttlMs, undefined, undefined, redisClient);
 
     try {
       // 1. Check if a settlement transaction already exists for this idempotencyKey (retry recovery)
@@ -368,7 +417,7 @@ export class UsageService {
       };
     } finally {
       if (settleLock.token) {
-        await releaseDistributedLock(settleLockKey, settleLock.token, undefined, redisClient);
+        await releaseDistributedLock(settleLockKey, settleLock.token, watchdog, redisClient);
       }
     }
   }

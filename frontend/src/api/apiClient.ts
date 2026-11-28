@@ -164,8 +164,8 @@ export const authApi = {
 
   async getMe(): Promise<{
     user: { id: string; email: string; fullName: string };
-    currentOrganization: { id: string; name: string; slug: string; role: string; isCurrent: boolean };
-    organizations: Array<{ id: string; name: string; slug: string; role: string; isCurrent: boolean }>;
+    currentOrganization: { id: string; name: string; slug: string; role: string; isCurrent: boolean; keyId?: string };
+    organizations: Array<{ id: string; name: string; slug: string; role: string; isCurrent: boolean; keyId?: string }>;
   }> {
     return apiFetch('/api/v1/auth/me', {
       skipSignature: true,

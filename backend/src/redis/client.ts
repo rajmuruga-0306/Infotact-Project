@@ -1,5 +1,5 @@
 import { Redis } from 'ioredis';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { env } from '../config/env.js';
@@ -7,10 +7,22 @@ import { env } from '../config/env.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+function loadLuaScript(filename: string): string {
+  const directPath = resolve(__dirname, 'lua', filename);
+  if (existsSync(directPath)) {
+    return readFileSync(directPath, 'utf-8');
+  }
+  const fallbackPath = resolve(__dirname, '../../src/redis/lua', filename);
+  if (existsSync(fallbackPath)) {
+    return readFileSync(fallbackPath, 'utf-8');
+  }
+  return readFileSync(directPath, 'utf-8');
+}
+
 // Load Lua script contents
-const rateLimiterLua = readFileSync(resolve(__dirname, 'lua/rateLimiter.lua'), 'utf-8');
-const refreshTokenRotateLua = readFileSync(resolve(__dirname, 'lua/refreshTokenRotate.lua'), 'utf-8');
-const revokeFamilyLua = readFileSync(resolve(__dirname, 'lua/revokeFamily.lua'), 'utf-8');
+const rateLimiterLua = loadLuaScript('rateLimiter.lua');
+const refreshTokenRotateLua = loadLuaScript('refreshTokenRotate.lua');
+const revokeFamilyLua = loadLuaScript('revokeFamily.lua');
 
 let redisInstance: Redis | null = null;
 

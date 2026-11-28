@@ -285,6 +285,28 @@ export class UsageController {
       return;
     }
 
+    if (message.startsWith('CONCURRENT_METERING_IN_PROGRESS')) {
+      res.status(409).json({
+        error: {
+          code: 'CONCURRENT_METERING_IN_PROGRESS',
+          message: 'A metering operation for this resource is currently in progress',
+          requestId,
+        },
+      });
+      return;
+    }
+
+    if (message.startsWith('IDEMPOTENCY_PAYLOAD_MISMATCH')) {
+      res.status(409).json({
+        error: {
+          code: 'IDEMPOTENCY_PAYLOAD_MISMATCH',
+          message,
+          requestId,
+        },
+      });
+      return;
+    }
+
     res.status(500).json({
       error: {
         code: 'INTERNAL_SERVER_ERROR',

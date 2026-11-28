@@ -23,6 +23,7 @@ export interface OrganizationContext {
   name: string;
   slug: string;
   role: string;
+  keyId?: string;
   isCurrent?: boolean;
 }
 
@@ -73,6 +74,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setCurrentOrg(me.currentOrganization);
           setOrganizations(me.organizations);
           setAccessTokenState(token);
+
+          if (me.currentOrganization?.keyId) {
+            const currentKp = getStoredKeyPair();
+            if (currentKp && currentKp.keyId !== me.currentOrganization.keyId) {
+              const updatedKp = { ...currentKp, keyId: me.currentOrganization.keyId };
+              saveStoredKeyPair(updatedKp);
+              setKeyPair(updatedKp);
+            }
+          }
         }
       } catch {
         // Token expired or invalid
@@ -116,8 +126,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Check if client keypair exists, if not generate one locally for zero-knowledge signing
       let kp = getStoredKeyPair();
+      const targetKeyId = res.organization.keyId || `key_${res.organization.id.substring(0, 8)}`;
       if (!kp) {
-        kp = await generateClientKeyPair(`key_${res.organization.id.substring(0, 8)}`);
+        kp = await generateClientKeyPair(targetKeyId);
+        saveStoredKeyPair(kp);
+      } else if (res.organization.keyId && kp.keyId !== res.organization.keyId) {
+        kp = { ...kp, keyId: res.organization.keyId };
         saveStoredKeyPair(kp);
       }
       setKeyPair(kp);
@@ -136,16 +150,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         // 1. Generate client-side RSA keypair locally inside the browser sandbox
         const kp = await generateClientKeyPair(`key_${input.slug}`);
-        saveStoredKeyPair(kp);
-        setKeyPair(kp);
 
         // 2. Register organization with server (sending only public key PEM)
-        await authApi.registerOrg({
+        const regRes = await authApi.registerOrg({
           ...input,
           publicKeyPem: kp.publicKeyPem,
         });
 
-        // 3. Automatically log in with newly created admin credentials
+        // 3. Bind the local keypair to the server-assigned keyId
+        const activeKp: TenantKeyPair = {
+          ...kp,
+          keyId: regRes.organization.keyId,
+        };
+        saveStoredKeyPair(activeKp);
+        setKeyPair(activeKp);
+
+        // 4. Automatically log in with newly created admin credentials
         await login({
           email: input.adminEmail,
           password: input.adminPassword,
