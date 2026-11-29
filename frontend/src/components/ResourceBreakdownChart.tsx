@@ -2,7 +2,7 @@ import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { usageApi } from '../api/apiClient';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
-import { Layers, Database } from 'lucide-react';
+import { Layers, Database, AlertCircle, RefreshCw } from 'lucide-react';
 
 const RESOURCE_COLORS: Record<string, string> = {
   api_calls: '#6366f1', // Indigo
@@ -16,7 +16,7 @@ const RESOURCE_COLORS: Record<string, string> = {
 const DEFAULT_COLORS = ['#6366f1', '#06b6d4', '#10b981', '#a855f7', '#f59e0b', '#ec4899'];
 
 export const ResourceBreakdownChart: React.FC = () => {
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['analytics', '30d'],
     queryFn: () => usageApi.getAnalytics('30d'),
     refetchInterval: 30000,
@@ -36,18 +36,36 @@ export const ResourceBreakdownChart: React.FC = () => {
   return (
     <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5 shadow-lg backdrop-blur-sm flex flex-col justify-between">
       <div>
-        <div className="flex items-center gap-2 mb-1">
-          <Layers className="h-4 w-4 text-cyan-400" />
-          <h3 className="text-sm font-semibold text-white">Resource Spend Breakdown</h3>
+        <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-cyan-400" />
+            <h3 className="text-sm font-semibold text-white">Resource Spend Breakdown</h3>
+          </div>
+          {isFetching && !isLoading && (
+            <RefreshCw className="h-3 w-3 animate-spin text-slate-500" />
+          )}
         </div>
         <p className="text-xs text-slate-400 mb-4">
           Cost distribution across metered services (Last 30 Days)
         </p>
       </div>
 
-      {isLoading ? (
-        <div className="flex h-56 items-center justify-center text-xs text-slate-500">
-          Loading breakdown...
+      {error ? (
+        <div className="flex h-56 flex-col items-center justify-center text-xs text-rose-400 gap-2">
+          <AlertCircle className="h-7 w-7 text-rose-500" />
+          <span className="font-medium">Failed to load breakdown: {error instanceof Error ? error.message : 'API Error'}</span>
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="mt-1 rounded-md bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition-colors"
+          >
+            Retry
+          </button>
+        </div>
+      ) : isLoading ? (
+        <div className="flex h-56 flex-col items-center justify-center text-xs text-slate-500 gap-2">
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-cyan-500 border-t-transparent" />
+          <span>Loading resource breakdown...</span>
         </div>
       ) : chartData.length === 0 ? (
         <div className="flex h-56 flex-col items-center justify-center text-xs text-slate-500">

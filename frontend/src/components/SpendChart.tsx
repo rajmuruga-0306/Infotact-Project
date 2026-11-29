@@ -10,14 +10,14 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts';
-import { TrendingUp, Calendar } from 'lucide-react';
+import { TrendingUp, Calendar, AlertCircle, RefreshCw } from 'lucide-react';
 
 type TimeRange = '7d' | '30d' | '12m';
 
 export const SpendChart: React.FC = () => {
   const [range, setRange] = useState<TimeRange>('30d');
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['analytics', range],
     queryFn: () => usageApi.getAnalytics(range),
     refetchInterval: 30000,
@@ -38,6 +38,9 @@ export const SpendChart: React.FC = () => {
           <div className="flex items-center gap-2">
             <TrendingUp className="h-4 w-4 text-indigo-400" />
             <h3 className="text-sm font-semibold text-white">Spend & Billing Trends</h3>
+            {isFetching && !isLoading && (
+              <RefreshCw className="h-3 w-3 animate-spin text-slate-500" />
+            )}
           </div>
           <p className="text-xs text-slate-400 mt-0.5">
             Total for period:{' '}
@@ -68,9 +71,22 @@ export const SpendChart: React.FC = () => {
 
       {/* Chart Canvas */}
       <div className="h-64 w-full">
-        {isLoading ? (
-          <div className="flex h-full items-center justify-center text-xs text-slate-500">
-            Loading analytics data...
+        {error ? (
+          <div className="flex h-full flex-col items-center justify-center text-xs text-rose-400 gap-2">
+            <AlertCircle className="h-7 w-7 text-rose-500" />
+            <span className="font-medium">Failed to load analytics: {error instanceof Error ? error.message : 'API Error'}</span>
+            <button
+              type="button"
+              onClick={() => refetch()}
+              className="mt-1 rounded-md bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition-colors"
+            >
+              Retry
+            </button>
+          </div>
+        ) : isLoading ? (
+          <div className="flex h-full flex-col items-center justify-center text-xs text-slate-500 gap-2">
+            <div className="h-6 w-6 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
+            <span>Loading billing & spend analytics...</span>
           </div>
         ) : chartData.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center text-xs text-slate-500">

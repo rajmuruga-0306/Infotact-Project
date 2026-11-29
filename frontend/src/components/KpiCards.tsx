@@ -1,7 +1,7 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ledgerApi, usageApi } from '../api/apiClient';
-import { Wallet, ShieldCheck, Gauge, Activity, ArrowUpRight, ArrowDownRight, RefreshCw } from 'lucide-react';
+import { Wallet, ShieldCheck, Gauge, Activity, ArrowUpRight, ArrowDownRight, RefreshCw, AlertCircle } from 'lucide-react';
 
 function formatCurrency(minor: number | string | undefined): string {
   if (minor === undefined || minor === null) return '$0.00';
@@ -15,13 +15,22 @@ function formatCurrency(minor: number | string | undefined): string {
 }
 
 export const KpiCards: React.FC = () => {
-  const { data: balance, isLoading: isBalanceLoading, isFetching: isBalanceFetching } = useQuery({
+  const {
+    data: balance,
+    isLoading: isBalanceLoading,
+    isFetching: isBalanceFetching,
+    error: balanceError,
+  } = useQuery({
     queryKey: ['balance'],
     queryFn: ledgerApi.getBalance,
     refetchInterval: 30000,
   });
 
-  const { data: analytics, isLoading: isAnalyticsLoading } = useQuery({
+  const {
+    data: analytics,
+    isLoading: isAnalyticsLoading,
+    error: analyticsError,
+  } = useQuery({
     queryKey: ['analytics', '30d'],
     queryFn: () => usageApi.getAnalytics('30d'),
     refetchInterval: 30000,
@@ -63,28 +72,38 @@ export const KpiCards: React.FC = () => {
         <div className="mt-3">
           <div className="flex items-baseline gap-2">
             <span className="text-2xl font-bold tracking-tight text-white font-mono">
-              {isLoading ? '...' : formatCurrency(balance?.balanceMinor)}
-            </span>
-            <span
-              className={`inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
-                isNegative
-                  ? 'bg-rose-500/10 text-rose-400 border-rose-500/20'
-                  : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-              }`}
-            >
-              {isNegative ? (
-                <>
-                  <ArrowDownRight className="h-3 w-3 mr-0.5" /> DEBIT
-                </>
+              {balanceError ? (
+                <span className="text-rose-400 text-sm font-sans flex items-center gap-1">
+                  <AlertCircle className="h-4 w-4" /> Sync Error
+                </span>
+              ) : isLoading ? (
+                '...'
               ) : (
-                <>
-                  <ArrowUpRight className="h-3 w-3 mr-0.5" /> CREDIT
-                </>
+                formatCurrency(balance?.balanceMinor)
               )}
             </span>
+            {!balanceError && (
+              <span
+                className={`inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                  isNegative
+                    ? 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                    : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                }`}
+              >
+                {isNegative ? (
+                  <>
+                    <ArrowDownRight className="h-3 w-3 mr-0.5" /> DEBIT
+                  </>
+                ) : (
+                  <>
+                    <ArrowUpRight className="h-3 w-3 mr-0.5" /> CREDIT
+                  </>
+                )}
+              </span>
+            )}
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            Double-entry posted account balance
+            {balanceError ? 'Failed to fetch ledger balance' : 'Double-entry posted account balance'}
           </p>
         </div>
         {isBalanceFetching && !isBalanceLoading && (
@@ -104,7 +123,15 @@ export const KpiCards: React.FC = () => {
         </div>
         <div className="mt-3">
           <div className="text-2xl font-bold tracking-tight text-white font-mono">
-            {isLoading ? '...' : formatCurrency(balance?.availableMinor)}
+            {balanceError ? (
+              <span className="text-rose-400 text-sm font-sans flex items-center gap-1">
+                <AlertCircle className="h-4 w-4" /> Unavailable
+              </span>
+            ) : isLoading ? (
+              '...'
+            ) : (
+              formatCurrency(balance?.availableMinor)
+            )}
           </div>
           <p className="mt-1 text-xs text-slate-400">
             Balance + {formatCurrency(balance?.creditLimitMinor)} credit limit
@@ -123,7 +150,15 @@ export const KpiCards: React.FC = () => {
         <div className="mt-3">
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-bold tracking-tight text-white font-mono">
-              {isLoading ? '...' : formatCurrency(balance?.currentMonthSpendMinor)}
+              {balanceError ? (
+                <span className="text-rose-400 text-sm font-sans flex items-center gap-1">
+                  <AlertCircle className="h-4 w-4" /> Unavailable
+                </span>
+              ) : isLoading ? (
+                '...'
+              ) : (
+                formatCurrency(balance?.currentMonthSpendMinor)
+              )}
             </span>
             <span className={`text-xs font-mono ${limitTextColor}`}>
               {limitUsedPercent}%
@@ -154,7 +189,15 @@ export const KpiCards: React.FC = () => {
         <div className="mt-3">
           <div className="flex items-baseline gap-2">
             <span className="text-2xl font-bold tracking-tight text-white font-mono">
-              {isLoading ? '...' : `${successRate}%`}
+              {analyticsError ? (
+                <span className="text-rose-400 text-sm font-sans flex items-center gap-1">
+                  <AlertCircle className="h-4 w-4" /> Unavailable
+                </span>
+              ) : isLoading ? (
+                '...'
+              ) : (
+                `${successRate}%`
+              )}
             </span>
             <span className="text-xs text-slate-400">success rate</span>
           </div>
