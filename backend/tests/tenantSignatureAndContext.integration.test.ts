@@ -316,6 +316,124 @@ describe('Tenant Request Signing & Multi-Tenant Isolation Integration Tests', ()
       expect(res.status).toBe(401);
       expect(res.body.error.code).toBe('INVALID_SIGNATURE');
     });
+
+    it('rejects request with missing signature headers with 401 MISSING_SIGNATURE_HEADERS', async () => {
+      const payload = { resource: 'api_calls', units: 1, costMinor: 10 };
+      const path = '/api/v1/tenant/action';
+
+      const res = await request(app)
+        .post(path)
+        .set('x-test-org-id', tenant1OrgId)
+        .send(payload);
+
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('MISSING_SIGNATURE_HEADERS');
+    });
+
+    it('rejects malformed non-base64 signature with 401 INVALID_SIGNATURE', async () => {
+      const payload = { resource: 'api_calls', units: 1, costMinor: 10 };
+      const path = '/api/v1/tenant/action';
+
+      const sigHeaders = signTenantRequest({
+        privateKeyPem: tenant1Keys.privateKey,
+        keyId: 'key_acme_1',
+        method: 'POST',
+        path,
+        body: payload,
+      });
+
+      sigHeaders['X-Signature'] = '***NOT_BASE_64***!!!@@@';
+
+      const res = await request(app)
+        .post(path)
+        .set('x-test-org-id', tenant1OrgId)
+        .set(sigHeaders)
+        .send(payload);
+
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('INVALID_SIGNATURE');
+    });
+
+    it('rejects malformed timestamp format with 401 INVALID_TIMESTAMP', async () => {
+      const payload = { resource: 'api_calls', units: 1, costMinor: 10 };
+      const path = '/api/v1/tenant/action';
+
+      const sigHeaders = signTenantRequest({
+        privateKeyPem: tenant1Keys.privateKey,
+        keyId: 'key_acme_1',
+        method: 'POST',
+        path,
+        body: payload,
+      });
+
+      sigHeaders['X-Timestamp'] = 'not-a-timestamp';
+
+      const res = await request(app)
+        .post(path)
+        .set('x-test-org-id', tenant1OrgId)
+        .set(sigHeaders)
+        .send(payload);
+
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('INVALID_TIMESTAMP');
+    });
+
+    it('rejects invalid nonce with 401 INVALID_NONCE', async () => {
+      const payload = { resource: 'api_calls', units: 1, costMinor: 10 };
+      const path = '/api/v1/tenant/action';
+
+      const sigHeaders = signTenantRequest({
+        privateKeyPem: tenant1Keys.privateKey,
+        keyId: 'key_acme_1',
+        method: 'POST',
+        path,
+        body: payload,
+      });
+
+      sigHeaders['X-Nonce'] = 'abc'; // too short (< 8 chars)
+
+      const res = await request(app)
+        .post(path)
+        .set('x-test-org-id', tenant1OrgId)
+        .set(sigHeaders)
+        .send(payload);
+
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('INVALID_NONCE');
+    });
+
+    it('rejects request when tenant keyStatus is ROTATED with 401 KEY_NOT_ACTIVE', async () => {
+      const inactiveKeyOrg = await controlModels.Organization.create({
+        name: 'Inactive Key Org',
+        slug: 'inactive-key-org',
+        dbName: 'lg_tenant_inactive_key',
+        publicKeyPem: tenant1Keys.publicKey,
+        keyId: 'key_rotated_1',
+        keyStatus: 'ROTATED',
+        status: 'ACTIVE',
+      });
+      const inactiveOrgId = inactiveKeyOrg._id.toString();
+
+      const payload = { resource: 'api_calls', units: 1, costMinor: 10 };
+      const path = '/api/v1/tenant/action';
+
+      const sigHeaders = signTenantRequest({
+        privateKeyPem: tenant1Keys.privateKey,
+        keyId: 'key_rotated_1',
+        method: 'POST',
+        path,
+        body: payload,
+      });
+
+      const res = await request(app)
+        .post(path)
+        .set('x-test-org-id', inactiveOrgId)
+        .set(sigHeaders)
+        .send(payload);
+
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('KEY_NOT_ACTIVE');
+    });
   });
 
   describe('2. Multi-Tenant Database Isolation', () => {

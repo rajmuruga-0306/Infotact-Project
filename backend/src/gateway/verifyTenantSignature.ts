@@ -108,13 +108,22 @@ export function createVerifyTenantSignatureMiddleware(options: VerifyTenantSigna
     const requestId = req.requestId || 'unknown';
     const redis = options.redisClient || getRedisClient();
 
-    // 1. Extract signature headers
+    // 1. Extract and sanitize signature headers
     const signature = req.headers['x-signature'] as string | undefined;
     const keyId = req.headers['x-key-id'] as string | undefined;
     const timestampStr = req.headers['x-timestamp'] as string | undefined;
     const nonce = req.headers['x-nonce'] as string | undefined;
 
-    if (!signature || !keyId || !timestampStr || !nonce) {
+    if (
+      !signature ||
+      !keyId ||
+      !timestampStr ||
+      !nonce ||
+      signature.trim() === '' ||
+      keyId.trim() === '' ||
+      timestampStr.trim() === '' ||
+      nonce.trim() === ''
+    ) {
       res.status(401).json({
         error: {
           code: 'MISSING_SIGNATURE_HEADERS',
@@ -125,15 +134,41 @@ export function createVerifyTenantSignatureMiddleware(options: VerifyTenantSigna
       return;
     }
 
-    // 2. Validate clock skew
-    const timestampMs = Number(timestampStr);
-    const parsedTime = isNaN(timestampMs) ? new Date(timestampStr).getTime() : timestampMs;
+    // 1b. Validate signature encoding (must be valid Base64)
+    const BASE64_REGEX = /^[A-Za-z0-9+/=]+$/;
+    if (!BASE64_REGEX.test(signature.trim())) {
+      res.status(401).json({
+        error: {
+          code: 'INVALID_SIGNATURE',
+          message: 'Cryptographic request signature is malformed or invalid base64 format',
+          requestId,
+        },
+      });
+      return;
+    }
 
-    if (isNaN(parsedTime)) {
+    // 1c. Validate nonce format and length constraints
+    const cleanNonce = nonce.trim();
+    if (cleanNonce.length < 8 || cleanNonce.length > 128) {
+      res.status(401).json({
+        error: {
+          code: 'INVALID_NONCE',
+          message: 'X-Nonce header must be between 8 and 128 characters',
+          requestId,
+        },
+      });
+      return;
+    }
+
+    // 2. Validate timestamp and clock skew bounds
+    const timestampMs = Number(timestampStr);
+    const parsedTime = !isNaN(timestampMs) ? timestampMs : new Date(timestampStr).getTime();
+
+    if (!Number.isFinite(parsedTime) || parsedTime <= 0) {
       res.status(401).json({
         error: {
           code: 'INVALID_TIMESTAMP',
-          message: 'Invalid X-Timestamp format',
+          message: 'Invalid X-Timestamp format: must be a valid epoch millisecond or ISO-8601 timestamp',
           requestId,
         },
       });
@@ -166,12 +201,34 @@ export function createVerifyTenantSignatureMiddleware(options: VerifyTenantSigna
       return;
     }
 
-    // 4. Verify Key ID
+    // 4. Verify Key ID and Key Active Status
     if (org.keyId !== keyId) {
       res.status(401).json({
         error: {
           code: 'UNKNOWN_KEY_ID',
           message: `Provided keyId '${keyId}' does not match active tenant key '${org.keyId}'`,
+          requestId,
+        },
+      });
+      return;
+    }
+
+    if (org.keyStatus && org.keyStatus !== 'ACTIVE') {
+      res.status(401).json({
+        error: {
+          code: 'KEY_NOT_ACTIVE',
+          message: `Tenant key '${keyId}' is not active (status: ${org.keyStatus})`,
+          requestId,
+        },
+      });
+      return;
+    }
+
+    if (!org.publicKeyPem || !org.publicKeyPem.includes('PUBLIC KEY')) {
+      res.status(401).json({
+        error: {
+          code: 'INVALID_PUBLIC_KEY',
+          message: 'Tenant public key is missing or invalid',
           requestId,
         },
       });
@@ -267,11 +324,11 @@ export function createVerifyTenantSignatureMiddleware(options: VerifyTenantSigna
         });
         return;
       }
-    } catch (err: unknown) {
+    } catch {
       res.status(401).json({
         error: {
           code: 'INVALID_SIGNATURE',
-          message: err instanceof Error ? err.message : 'Signature verification error',
+          message: 'Cryptographic request signature verification failed',
           requestId,
         },
       });
