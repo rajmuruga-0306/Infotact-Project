@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../gateway/authenticate.js';
 import { tenantContext } from '../../tenancy/tenantContext.js';
 import { verifyTenantSignature } from '../../gateway/verifyTenantSignature.js';
+import { requireRole } from '../../gateway/rbac.js';
 import { UsageController, usageController } from './usageController.js';
 
 export function createUsageRouter(controller: UsageController = usageController): Router {
@@ -15,9 +16,21 @@ export function createUsageRouter(controller: UsageController = usageController)
   router.use(tenantContext);
   router.use(verifyTenantSignature);
 
-  router.post('/record', controller.recordUsage);
-  router.post('/batch', controller.recordUsageBatch);
-  router.post('/aggregate-and-settle', controller.aggregateAndSettle);
+  router.post(
+    '/record',
+    requireRole('PLATFORM_ADMIN', 'ORG_ADMIN', 'BILLING_USER'),
+    controller.recordUsage
+  );
+  router.post(
+    '/batch',
+    requireRole('PLATFORM_ADMIN', 'ORG_ADMIN', 'BILLING_USER'),
+    controller.recordUsageBatch
+  );
+  router.post(
+    '/aggregate-and-settle',
+    requireRole('PLATFORM_ADMIN', 'ORG_ADMIN'),
+    controller.aggregateAndSettle
+  );
   router.get('/analytics', controller.getAnalytics);
   router.get('/records', controller.getUsageRecords);
   router.get('/pricing-plans', controller.getPricingPlans);

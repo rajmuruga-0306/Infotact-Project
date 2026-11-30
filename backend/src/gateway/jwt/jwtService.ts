@@ -120,6 +120,7 @@ export class JwtService {
     }
 
     // 3. Validate all required claims
+    const VALID_ROLES = ['PLATFORM_ADMIN', 'ORG_ADMIN', 'BILLING_USER', 'VIEWER'];
     if (
       typeof verified.sub !== 'string' ||
       typeof verified.iss !== 'string' ||
@@ -128,6 +129,7 @@ export class JwtService {
       typeof verified.iat !== 'number' ||
       typeof verified.orgId !== 'string' ||
       typeof verified.role !== 'string' ||
+      !VALID_ROLES.includes(verified.role) ||
       typeof verified.email !== 'string' ||
       typeof verified.familyId !== 'string'
     ) {

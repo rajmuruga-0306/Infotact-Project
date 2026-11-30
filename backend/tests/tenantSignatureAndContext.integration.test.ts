@@ -42,6 +42,11 @@ describe('Tenant Request Signing & Multi-Tenant Isolation Integration Tests', ()
 
   let tenant1OrgId: string;
   let tenant2OrgId: string;
+  let testUserId1: string;
+  let testUserId2: string;
+  let suspendedOrgId: string;
+  let suspendedUserId: string;
+  let externalUserId: string;
 
   beforeAll(async () => {
     // 1. In-memory Mongo and Redis
@@ -85,6 +90,76 @@ describe('Tenant Request Signing & Multi-Tenant Isolation Integration Tests', ()
     });
     tenant2OrgId = org2._id.toString();
 
+    // Create Suspended Organization
+    const suspendedOrg = await controlModels.Organization.create({
+      name: 'Suspended Corp',
+      slug: 'suspended-corp',
+      dbName: 'lg_tenant_suspended_corp',
+      publicKeyPem: tenant1Keys.publicKey,
+      keyId: 'key_susp_1',
+      status: 'SUSPENDED',
+    });
+    suspendedOrgId = suspendedOrg._id.toString();
+
+    // Create Users and Memberships
+    const user1 = await controlModels.User.create({
+      email: 'admin@acme-corp.com',
+      passwordHash: 'hashed_pw',
+      fullName: 'Acme Admin',
+    });
+    testUserId1 = user1._id.toString();
+
+    await controlModels.OrganizationMembership.create({
+      userId: user1._id,
+      orgId: org1._id,
+      role: 'ORG_ADMIN',
+      status: 'ACTIVE',
+    });
+
+    const user2 = await controlModels.User.create({
+      email: 'admin@beta-labs.com',
+      passwordHash: 'hashed_pw',
+      fullName: 'Beta Admin',
+    });
+    testUserId2 = user2._id.toString();
+
+    await controlModels.OrganizationMembership.create({
+      userId: user2._id,
+      orgId: org2._id,
+      role: 'ORG_ADMIN',
+      status: 'ACTIVE',
+    });
+
+    // User belonging only to Beta Labs (external to Acme)
+    const externalUser = await controlModels.User.create({
+      email: 'external@beta-labs.com',
+      passwordHash: 'hashed_pw',
+      fullName: 'Beta External User',
+    });
+    externalUserId = externalUser._id.toString();
+
+    await controlModels.OrganizationMembership.create({
+      userId: externalUser._id,
+      orgId: org2._id,
+      role: 'ORG_ADMIN',
+      status: 'ACTIVE',
+    });
+
+    // User with suspended membership in Acme
+    const suspendedUser = await controlModels.User.create({
+      email: 'suspended@acme-corp.com',
+      passwordHash: 'hashed_pw',
+      fullName: 'Suspended User',
+    });
+    suspendedUserId = suspendedUser._id.toString();
+
+    await controlModels.OrganizationMembership.create({
+      userId: suspendedUser._id,
+      orgId: org1._id,
+      role: 'ORG_ADMIN',
+      status: 'SUSPENDED',
+    });
+
     // 3. Setup Tenant Connection Manager
     connectionManager = new TenantConnectionManager({
       maxConnections: 5,
@@ -115,11 +190,13 @@ describe('Tenant Request Signing & Multi-Tenant Isolation Integration Tests', ()
     // Simulated auth injects active orgId from test header
     app.use((req: Request, _res: Response, next) => {
       const authOrgId = req.headers['x-test-org-id'] as string;
+      const customUserId = req.headers['x-test-user-id'] as string;
+      const customRole = req.headers['x-test-role'] as any;
       if (authOrgId) {
         req.auth = {
-          userId: 'test_user_1',
+          userId: customUserId || (authOrgId === tenant1OrgId ? testUserId1 : testUserId2),
           orgId: authOrgId,
-          role: 'ORG_ADMIN',
+          role: customRole || 'ORG_ADMIN',
           email: 'test@tenant.com',
           familyId: 'fam_1',
         };
@@ -414,6 +491,13 @@ describe('Tenant Request Signing & Multi-Tenant Isolation Integration Tests', ()
       });
       const inactiveOrgId = inactiveKeyOrg._id.toString();
 
+      await controlModels.OrganizationMembership.create({
+        userId: testUserId1,
+        orgId: inactiveKeyOrg._id,
+        role: 'ORG_ADMIN',
+        status: 'ACTIVE',
+      });
+
       const payload = { resource: 'api_calls', units: 1, costMinor: 10 };
       const path = '/api/v1/tenant/action';
 
@@ -428,6 +512,7 @@ describe('Tenant Request Signing & Multi-Tenant Isolation Integration Tests', ()
       const res = await request(app)
         .post(path)
         .set('x-test-org-id', inactiveOrgId)
+        .set('x-test-user-id', testUserId1)
         .set(sigHeaders)
         .send(payload);
 
@@ -500,6 +585,128 @@ describe('Tenant Request Signing & Multi-Tenant Isolation Integration Tests', ()
 
       connectionManager.releaseConnection(tenant1OrgId);
       connectionManager.releaseConnection(tenant2OrgId);
+    });
+  });
+
+  describe('3. Tenant Authorization & Organization-Level Access Control', () => {
+    it('rejects unauthenticated request missing auth context with 401 UNAUTHORIZED', async () => {
+      const path = '/api/v1/tenant/action';
+      const payload = { resource: 'unauth_test', units: 1, costMinor: 10 };
+
+      // Request sent without x-test-org-id (unauthenticated)
+      const res = await request(app)
+        .post(path)
+        .send(payload);
+
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('UNAUTHORIZED');
+    });
+
+    it('rejects cross-tenant request when user does not have membership in target org with 403 CROSS_TENANT_ACCESS_FORBIDDEN', async () => {
+      const path = '/api/v1/tenant/action';
+      const payload = { resource: 'cross_tenant_test', units: 1, costMinor: 10 };
+
+      const sig = signTenantRequest({
+        privateKeyPem: tenant1Keys.privateKey,
+        keyId: 'key_acme_1',
+        method: 'POST',
+        path,
+        body: payload,
+      });
+
+      // User belongs to Beta Labs (externalUserId), attempting to access Acme Corp (tenant1OrgId)
+      const res = await request(app)
+        .post(path)
+        .set('x-test-org-id', tenant1OrgId)
+        .set('x-test-user-id', externalUserId)
+        .set(sig)
+        .send(payload);
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('CROSS_TENANT_ACCESS_FORBIDDEN');
+    });
+
+    it('rejects cross-tenant header spoofing when x-org-id conflicts with token org with 403 CROSS_TENANT_ACCESS_FORBIDDEN', async () => {
+      const path = '/api/v1/tenant/action';
+      const payload = { resource: 'spoof_test', units: 1, costMinor: 10 };
+
+      const sig = signTenantRequest({
+        privateKeyPem: tenant1Keys.privateKey,
+        keyId: 'key_acme_1',
+        method: 'POST',
+        path,
+        body: payload,
+      });
+
+      // Authenticated for Acme Corp, but spoofing x-org-id for Beta Labs
+      const res = await request(app)
+        .post(path)
+        .set('x-test-org-id', tenant1OrgId)
+        .set('x-org-id', tenant2OrgId)
+        .set(sig)
+        .send(payload);
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('CROSS_TENANT_ACCESS_FORBIDDEN');
+    });
+
+    it('rejects request when target organization is SUSPENDED with 403 TENANT_SUSPENDED', async () => {
+      const path = '/api/v1/tenant/action';
+      const payload = { resource: 'suspended_org_test', units: 1, costMinor: 10 };
+
+      const sig = signTenantRequest({
+        privateKeyPem: tenant1Keys.privateKey,
+        keyId: 'key_susp_1',
+        method: 'POST',
+        path,
+        body: payload,
+      });
+
+      const res = await request(app)
+        .post(path)
+        .set('x-test-org-id', suspendedOrgId)
+        .set(sig)
+        .send(payload);
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('TENANT_SUSPENDED');
+    });
+
+    it('rejects request when user membership in organization is SUSPENDED with 403 MEMBERSHIP_SUSPENDED', async () => {
+      const path = '/api/v1/tenant/action';
+      const payload = { resource: 'suspended_user_test', units: 1, costMinor: 10 };
+
+      const sig = signTenantRequest({
+        privateKeyPem: tenant1Keys.privateKey,
+        keyId: 'key_acme_1',
+        method: 'POST',
+        path,
+        body: payload,
+      });
+
+      // User has SUSPENDED membership status in Acme Corp
+      const res = await request(app)
+        .post(path)
+        .set('x-test-org-id', tenant1OrgId)
+        .set('x-test-user-id', suspendedUserId)
+        .set(sig)
+        .send(payload);
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('MEMBERSHIP_SUSPENDED');
+    });
+
+    it('rejects request with invalid organization ID format with 400 INVALID_ORG_ID', async () => {
+      const path = '/api/v1/tenant/action';
+      const payload = { resource: 'invalid_id_test', units: 1, costMinor: 10 };
+
+      const res = await request(app)
+        .post(path)
+        .set('x-test-org-id', 'invalid-non-object-id')
+        .send(payload);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('INVALID_ORG_ID');
     });
   });
 });

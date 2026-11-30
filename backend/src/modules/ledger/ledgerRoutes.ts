@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../gateway/authenticate.js';
 import { tenantContext } from '../../tenancy/tenantContext.js';
 import { verifyTenantSignature } from '../../gateway/verifyTenantSignature.js';
+import { requireRole } from '../../gateway/rbac.js';
 import { LedgerController, ledgerController } from './ledgerController.js';
 
 export function createLedgerRouter(controller: LedgerController = ledgerController): Router {
@@ -15,7 +16,11 @@ export function createLedgerRouter(controller: LedgerController = ledgerControll
   router.use(tenantContext);
   router.use(verifyTenantSignature);
 
-  router.post('/transactions', controller.createTransaction);
+  router.post(
+    '/transactions',
+    requireRole('PLATFORM_ADMIN', 'ORG_ADMIN', 'BILLING_USER'),
+    controller.createTransaction
+  );
   router.get('/transactions', controller.getTransactions);
   router.get('/transactions/:id', controller.getTransactionById);
   router.get('/balance', controller.getBalance);
