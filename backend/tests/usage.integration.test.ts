@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import express, { Express, Request, Response, NextFunction } from 'express';
 import { generateKeyPairSync } from 'node:crypto';
@@ -15,6 +15,7 @@ import {
 import { getTenantModels, TenantModels } from '../src/models/tenant/index.js';
 import { TenantConnectionManager } from '../src/tenancy/tenantConnectionManager.js';
 import { getRedisClient, setRedisClient } from '../src/redis/client.js';
+import { acquireDistributedLock, releaseDistributedLock, verifyLockOwnership } from '../src/redis/lock.js';
 import { JwtService } from '../src/gateway/jwt/jwtService.js';
 import { createAuthenticateMiddleware } from '../src/gateway/authenticate.js';
 import { createTenantContextMiddleware } from '../src/tenancy/tenantContext.js';
@@ -1021,6 +1022,194 @@ describe('Usage Metering, Aggregation & Tiered Billing Integration Tests (Phase 
 
       // Double-entry invariant strictly preserved
       expect(primaryAfter!.balanceMinor + clearingAfter!.balanceMinor).toBe(0n);
+    });
+
+    it('extracts idempotency key from Idempotency-Key HTTP header and prevents duplicate billing on exact replay', async () => {
+      const primaryBefore = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const balanceBefore = primaryBefore!.balanceMinor;
+
+      const path = '/api/v1/usage/record';
+      const body = {
+        resource: 'compute_minutes',
+        units: 15, // 15 * 10 = 150 minor units
+        settleImmediately: true,
+      };
+      const headers = signRequestAlpha('POST', path, body);
+
+      // First request: provided via Idempotency-Key HTTP header
+      const res1 = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set('Idempotency-Key', 'header_idem_compute_010')
+        .set(headers)
+        .send(body);
+
+      expect(res1.status).toBe(201);
+      expect(res1.body.usageRecord.idempotencyKey).toBe('header_idem_compute_010');
+      expect(res1.body.usageRecord.costMinor).toBe(150);
+      expect(res1.body.transaction.status).toBe('POSTED');
+
+      // Balance was debited by 150
+      const primaryAfterFirst = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      expect(primaryAfterFirst!.balanceMinor).toBe(balanceBefore - 150n);
+
+      // Second request: exact replay with identical body & header
+      const headersReplay = signRequestAlpha('POST', path, body);
+      const res2 = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set('Idempotency-Key', 'header_idem_compute_010')
+        .set(headersReplay)
+        .send(body);
+
+      expect(res2.status).toBe(201);
+      expect(res2.body.usageRecord.idempotencyKey).toBe('header_idem_compute_010');
+      expect(res2.body.usageRecord._id).toBe(res1.body.usageRecord._id);
+
+      // Balance must NOT be debited again
+      const primaryAfterSecond = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      expect(primaryAfterSecond!.balanceMinor).toBe(balanceBefore - 150n);
+    });
+
+    it('rolls back MongoDB ledger transaction on simulated failure and successfully recovers on retry', async () => {
+      const primaryBefore = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const balanceBefore = primaryBefore!.balanceMinor;
+
+      const path = '/api/v1/usage/record';
+      const body = {
+        resource: 'compute_minutes',
+        units: 20, // 20 * 10 = 200 minor units
+        idempotencyKey: 'meter_sim_fail_rollback_011',
+        settleImmediately: true,
+      };
+      const headersSimFail = signRequestAlpha('POST', path, body);
+
+      // 1. Send with x-simulate-failure: network_disconnect
+      const resFail = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set('x-simulate-failure', 'network_disconnect')
+        .set(headersSimFail)
+        .send(body);
+
+      expect(resFail.status).toBe(500);
+
+      // Verify transaction was marked as ROLLED_BACK
+      const rolledBackTxn = await tenantModels.Transaction.findOne({
+        idempotencyKey: 'txn:meter:meter_sim_fail_rollback_011',
+      });
+      expect(rolledBackTxn).not.toBeNull();
+      expect(rolledBackTxn!.status).toBe('ROLLED_BACK');
+
+      // Verify balance is completely untouched
+      const primaryAfterFail = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      expect(primaryAfterFail!.balanceMinor).toBe(balanceBefore);
+
+      // Verify no usage record persisted
+      const failedUsage = await tenantModels.UsageRecord.findOne({
+        idempotencyKey: 'meter_sim_fail_rollback_011',
+      });
+      expect(failedUsage).toBeNull();
+
+      // 2. Retry the exact same request without simulated failure header
+      const headersRetry = signRequestAlpha('POST', path, body);
+      const resRetry = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(headersRetry)
+        .send(body);
+
+      expect(resRetry.status).toBe(201);
+      expect(resRetry.body.usageRecord.idempotencyKey).toBe('meter_sim_fail_rollback_011');
+      expect(resRetry.body.transaction.status).toBe('POSTED');
+
+      // Verify transaction transitioned from ROLLED_BACK to POSTED
+      const recoveredTxn = await tenantModels.Transaction.findOne({
+        idempotencyKey: 'txn:meter:meter_sim_fail_rollback_011',
+      });
+      expect(recoveredTxn!.status).toBe('POSTED');
+      expect(recoveredTxn!._id.toString()).toBe(rolledBackTxn!._id.toString());
+
+      // Balance debited exactly once
+      const primaryAfterRetry = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      expect(primaryAfterRetry!.balanceMinor).toBe(balanceBefore - 200n);
+    });
+
+    it('enforces token ownership safety during lock release to prevent deleting another worker lock', async () => {
+      const testKey = `lock:meter:${tenantAlphaOrgId}:ownership_test_resource`;
+
+      // 1. Worker 1 acquires lock
+      const lock1 = await acquireDistributedLock(testKey, 10000, redisClient);
+      expect(lock1.acquired).toBe(true);
+
+      // Verify lock ownership with lock1 token
+      const isOwned1 = await verifyLockOwnership(testKey, lock1.token, undefined, redisClient);
+      expect(isOwned1).toBe(true);
+
+      // 2. Worker 2 attempts to release Worker 1's lock with mismatched token
+      const foreignToken = 'foreign-unauthorized-uuid-token';
+      const isOwnedForeign = await verifyLockOwnership(testKey, foreignToken, undefined, redisClient);
+      expect(isOwnedForeign).toBe(false);
+
+      const releaseForeign = await releaseDistributedLock(testKey, foreignToken, undefined, redisClient);
+      expect(releaseForeign).toBe(false);
+
+      // Key must STILL exist in Redis with Worker 1's token
+      const currentToken = await redisClient.get(testKey);
+      expect(currentToken).toBe(lock1.token);
+
+      // 3. Worker 1 legitimately releases with matching token
+      const releaseLegit = await releaseDistributedLock(testKey, lock1.token, undefined, redisClient);
+      expect(releaseLegit).toBe(true);
+
+      // Key must now be deleted
+      const deletedToken = await redisClient.get(testKey);
+      expect(deletedToken).toBeNull();
+    });
+
+    it('automatically refunds orphaned ledger charges if usage record persistence fails', async () => {
+      const primaryBefore = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const balanceBefore = primaryBefore!.balanceMinor;
+
+      // Mock UsageRecord.prototype.save on tenantModels to throw simulating an unexpected DB crash during save
+      const saveSpy = vi.spyOn(tenantModels.UsageRecord.prototype, 'save').mockRejectedValueOnce(
+        new Error('MONGO_WRITE_CRASH: Simulated disk failure during UsageRecord persistence')
+      );
+
+      await expect(
+        usageService.recordUsage({
+          input: {
+            resource: 'compute_minutes',
+            units: 30, // 30 * 10 = 300 minor units
+            idempotencyKey: 'meter_orphan_refund_012',
+            settleImmediately: true,
+          },
+          actorId: tenantAlphaUserId,
+          orgId: tenantAlphaOrgId,
+          signatureKeyId: 'key_alpha_1',
+          models: tenantModels,
+          requestId: 'req_orphan_test',
+          clientIp: '127.0.0.1',
+          redisClient,
+        })
+      ).rejects.toThrow('MONGO_WRITE_CRASH');
+
+      // 1. Balance must be fully restored by the automatic double-entry refund
+      const primaryAfter = await tenantModels.Account.findOne({ accountRef: 'PRIMARY' });
+      const clearingAfter = await tenantModels.Account.findOne({ accountRef: VIRTUAL_CLEARING_ACCOUNT });
+      expect(primaryAfter!.balanceMinor).toBe(balanceBefore);
+      expect(primaryAfter!.balanceMinor + clearingAfter!.balanceMinor).toBe(0n);
+
+      // 2. An orphaned refund transaction must be recorded with reason
+      const refundTxn = await tenantModels.Transaction.findOne({
+        idempotencyKey: 'refund:orphan:txn:meter:meter_orphan_refund_012',
+      });
+      expect(refundTxn).not.toBeNull();
+      expect(refundTxn!.status).toBe('POSTED');
+      expect(refundTxn!.type).toBe('refund');
+      expect(refundTxn!.metadata?.reason).toBe('AUTO_REFUND_ORPHANED_USAGE_CHARGE');
+
+      saveSpy.mockRestore();
     });
   });
 });

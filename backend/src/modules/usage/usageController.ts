@@ -41,9 +41,13 @@ export class UsageController {
       const signatureKeyId = (req.headers['x-key-id'] as string) || req.tenant.org.keyId;
       const clientIp = req.ip || '127.0.0.1';
       const requestId = req.requestId || 'unknown';
+      const headerIdempotencyKey = (req.headers['idempotency-key'] as string) || (req.headers['x-idempotency-key'] as string);
+      const idempotencyKey = input.idempotencyKey || headerIdempotencyKey;
+      const effectiveInput = idempotencyKey ? { ...input, idempotencyKey } : input;
+      const simulateFailureHeader = req.headers['x-simulate-failure'] as string | undefined;
 
       const result = await this.service.recordUsage({
-        input,
+        input: effectiveInput,
         actorId,
         orgId,
         signatureKeyId,
@@ -51,6 +55,7 @@ export class UsageController {
         requestId,
         clientIp,
         redisClient: this.redisClient,
+        simulateFailureHeader,
       });
 
       res.status(201).json(result);
@@ -82,6 +87,7 @@ export class UsageController {
       const signatureKeyId = (req.headers['x-key-id'] as string) || req.tenant.org.keyId;
       const clientIp = req.ip || '127.0.0.1';
       const requestId = req.requestId || 'unknown';
+      const simulateFailureHeader = req.headers['x-simulate-failure'] as string | undefined;
 
       const result = await this.service.recordUsageBatch({
         input,
@@ -92,6 +98,7 @@ export class UsageController {
         requestId,
         clientIp,
         redisClient: this.redisClient,
+        simulateFailureHeader,
       });
 
       res.status(201).json(result);

@@ -15,7 +15,7 @@ import { IUsageRecord } from '../../models/tenant/UsageRecord.js';
 import { ITransaction } from '../../models/tenant/Transaction.js';
 import { ledgerService, LedgerService } from '../ledger/ledgerService.js';
 import { defaultPricingEngine, PricingEngine } from './pricingEngine.js';
-import { acquireDistributedLock, releaseDistributedLock, startLockWatchdog } from '../../redis/lock.js';
+import { acquireDistributedLock, releaseDistributedLock, startLockWatchdog, verifyLockOwnership } from '../../redis/lock.js';
 import { getRedisClient } from '../../redis/client.js';
 import { broadcastUsageUpdated } from '../../websocket/index.js';
 
@@ -28,6 +28,7 @@ export interface RecordUsageParams {
   requestId: string;
   clientIp: string;
   redisClient?: Redis;
+  simulateFailureHeader?: string | undefined;
 }
 
 export interface BatchRecordUsageParams {
@@ -39,6 +40,7 @@ export interface BatchRecordUsageParams {
   requestId: string;
   clientIp: string;
   redisClient?: Redis;
+  simulateFailureHeader?: string | undefined;
 }
 
 export interface AggregateAndSettleParams {
@@ -88,7 +90,7 @@ export class UsageService {
    * Records a single usage event with graduated tiered pricing and optional immediate ledger settlement.
    */
   async recordUsage(params: RecordUsageParams): Promise<{ usageRecord: IUsageRecord; transaction: ITransaction | null }> {
-    const { input, actorId, orgId, signatureKeyId, models, requestId, clientIp, redisClient = getRedisClient() } = params;
+    const { input, actorId, orgId, signatureKeyId, models, requestId, clientIp, redisClient = getRedisClient(), simulateFailureHeader } = params;
 
     // 1. Pre-lock Idempotency Check with Payload Immutability Validation
     if (input.idempotencyKey) {
@@ -198,10 +200,17 @@ export class UsageService {
           clientIp,
           requestId,
           redisClient,
+          simulateFailureHeader,
         });
       }
 
-      // 6. Persist UsageRecord (WHILE HOLDING THE CONCURRENCY LOCK to prevent race conditions in tier calculation)
+      // 6. Pre-save lock ownership verification to prevent split-brain tier calculation races
+      const isMeterLockOwned = await verifyLockOwnership(meterLockKey, meterLock.token, watchdog, redisClient);
+      if (!isMeterLockOwned) {
+        throw new Error(`LOCK_LOST: Metering lock for resource '${input.resource}' in org '${orgId}' was lost during processing`);
+      }
+
+      // Persist UsageRecord (protected with automatic orphaned-charge rollback if save fails)
       const usageDoc = new models.UsageRecord({
         resource: input.resource,
         units: input.units,
@@ -214,7 +223,41 @@ export class UsageService {
         metadata: input.metadata,
       });
 
-      await usageDoc.save();
+      try {
+        await usageDoc.save();
+      } catch (saveErr: unknown) {
+        if (postedTxn) {
+          try {
+            await this.ledger.processTransaction({
+              input: {
+                type: 'refund',
+                amountMinor: serializeMinorUnit(costMinor),
+                currency: 'USD',
+                resource: input.resource,
+                originalTransactionId: postedTxn._id.toString(),
+              },
+              idempotencyKey: `refund:orphan:${postedTxn.idempotencyKey}`,
+              requestHash: createHash('sha256').update(`refund:orphan:${postedTxn._id}`).digest('hex'),
+              signatureKeyId,
+              actorId,
+              orgId,
+              models,
+              clientIp,
+              requestId,
+              redisClient,
+              metadata: {
+                reason: 'AUTO_REFUND_ORPHANED_USAGE_CHARGE',
+                originalTransactionId: postedTxn._id.toString(),
+                error: saveErr instanceof Error ? saveErr.message : String(saveErr),
+              },
+            });
+          } catch (refundErr: unknown) {
+            // eslint-disable-next-line no-console
+            console.error('[Critical]: Failed to refund orphaned charge after usageDoc save failure', refundErr);
+          }
+        }
+        throw saveErr;
+      }
 
       // Broadcast WebSocket usage update
       try {
@@ -273,6 +316,7 @@ export class UsageService {
         requestId,
         clientIp,
         redisClient,
+        simulateFailureHeader: params.simulateFailureHeader,
       });
       records.push(res.usageRecord);
       cumulativeCostMinor += res.usageRecord.costMinor;
@@ -363,6 +407,23 @@ export class UsageService {
           ? `settle:${orgId}:${input.idempotencyKey}`
           : `settle:${orgId}:batch_${batchHash}`;
 
+        // Check if transaction was already posted under this deterministic batch key (retry recovery when idempotencyKey was omitted)
+        if (!existingTxn) {
+          const batchTxn = await models.Transaction.findOne({ idempotencyKey: txnIdempotencyKey });
+          if (batchTxn && (batchTxn.status === 'POSTED' || batchTxn.status === 'SUCCEEDED')) {
+            const unbilledIds = unbilledRecords.map((r) => r._id);
+            await models.UsageRecord.updateMany(
+              { _id: { $in: unbilledIds } },
+              { $set: { billed: true, transactionId: batchTxn._id } }
+            );
+            return {
+              settledCount: unbilledRecords.length,
+              totalAmountMinor: serializeMinorUnit(batchTxn.amountMinor),
+              transaction: batchTxn,
+            };
+          }
+        }
+
         const requestHash = createHash('sha256')
           .update(JSON.stringify({ unbilledCount: unbilledRecords.length, totalCostMinor: totalCostMinor.toString() }))
           .digest('hex');
@@ -387,6 +448,12 @@ export class UsageService {
             settledRecordIds: sortedIds,
           },
         });
+
+        // Verify settlement lock ownership before marking records
+        const isSettleLockOwned = await verifyLockOwnership(settleLockKey, settleLock.token, watchdog, redisClient);
+        if (!isSettleLockOwned) {
+          throw new Error('LOCK_LOST: Settlement lock ownership was lost during processing. Settlement run aborted.');
+        }
 
         // Mark records as billed with the transaction ID
         const unbilledIds = unbilledRecords.map((r) => r._id);
