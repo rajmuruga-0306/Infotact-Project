@@ -367,8 +367,14 @@ export class UsageService {
         if (input.endDate) (filter.ts as Record<string, unknown>).$lte = new Date(input.endDate);
       }
 
-      // If an existing POSTED settlement transaction exists, recover any unbilled records that belonged to it
+      // If an existing POSTED settlement transaction exists, validate scope & recover any unbilled records that belonged to it
       if (existingTxn && existingTxn.status === 'POSTED') {
+        const expectedResource = input.resource || 'aggregated_usage_settlement';
+        if (existingTxn.resource !== expectedResource) {
+          throw new Error(
+            `IDEMPOTENCY_PAYLOAD_MISMATCH: Settlement idempotency key '${input.idempotencyKey}' was previously used for resource '${existingTxn.resource}', cannot reuse for '${expectedResource}'`
+          );
+        }
         const settledRecordIds = (existingTxn.metadata?.settledRecordIds as string[]) || [];
         if (settledRecordIds.length > 0) {
           await models.UsageRecord.updateMany(

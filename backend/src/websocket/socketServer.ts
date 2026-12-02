@@ -12,7 +12,7 @@ import {
 } from '@ledgerguard/shared';
 import { env } from '../config/env.js';
 import { JwtService, jwtService as defaultJwtService, DecodedAccessToken } from '../gateway/jwt/jwtService.js';
-import { getRedisClient } from '../redis/client.js';
+import { getRedisClient, isFamilyRevoked } from '../redis/client.js';
 
 export interface SocketData {
   user: {
@@ -98,9 +98,9 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
         return next(new Error(`UNAUTHORIZED: ${message}`));
       }
 
-      // Check for revoked token family in Redis
+      // Check for revoked token family in Redis (matches revokeFamily key prefix)
       try {
-        const isRevoked = await redis.get(`token:family:revoked:${decoded.familyId}`);
+        const isRevoked = await isFamilyRevoked(decoded.familyId, redis);
         if (isRevoked) {
           return next(new Error('SESSION_REVOKED: Token family has been revoked'));
         }

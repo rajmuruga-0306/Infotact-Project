@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { createTransactionSchema, transactionQuerySchema } from '@ledgerguard/shared';
 import { LedgerService, ledgerService } from './ledgerService.js';
 import { Redis } from 'ioredis';
+import { sanitizeErrorMessage } from '../../utils/sanitizeError.js';
 
 export class LedgerController {
   constructor(
@@ -108,7 +109,7 @@ export class LedgerController {
       res.status(statusCode).json({
         error: {
           code: errorCode,
-          message,
+          message: statusCode >= 500 ? sanitizeErrorMessage(err, 'Internal ledger processing error') : sanitizeErrorMessage(message, message),
           requestId,
         },
       });
@@ -137,9 +138,8 @@ export class LedgerController {
       const result = await this.service.getTransactions(req.tenant.models, queryParse.data);
       res.status(200).json(result);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
       res.status(500).json({
-        error: { code: 'QUERY_FAILED', message, requestId },
+        error: { code: 'QUERY_FAILED', message: sanitizeErrorMessage(err, 'Failed to retrieve transactions'), requestId },
       });
     }
   };
@@ -161,7 +161,11 @@ export class LedgerController {
       const message = err instanceof Error ? err.message : String(err);
       const isNotFound = message.includes('NOT_FOUND');
       res.status(isNotFound ? 404 : 500).json({
-        error: { code: isNotFound ? 'NOT_FOUND' : 'QUERY_FAILED', message, requestId },
+        error: {
+          code: isNotFound ? 'NOT_FOUND' : 'QUERY_FAILED',
+          message: isNotFound ? message : sanitizeErrorMessage(err, 'Failed to retrieve transaction'),
+          requestId,
+        },
       });
     }
   };
@@ -180,9 +184,8 @@ export class LedgerController {
       const balance = await this.service.getBalance(req.tenant.models);
       res.status(200).json(balance);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
       res.status(500).json({
-        error: { code: 'BALANCE_FETCH_FAILED', message, requestId },
+        error: { code: 'BALANCE_FETCH_FAILED', message: sanitizeErrorMessage(err, 'Failed to retrieve balance'), requestId },
       });
     }
   };

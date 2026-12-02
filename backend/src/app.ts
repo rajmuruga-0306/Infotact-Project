@@ -7,6 +7,7 @@ import { env } from './config/env.js';
 import { authRoutes } from './modules/auth/index.js';
 import { ledgerRouter } from './modules/ledger/index.js';
 import { usageRouter } from './modules/usage/index.js';
+import { sanitizeErrorMessage } from './utils/sanitizeError.js';
 
 // Extend Express Request type to include rawBody and requestId
 declare global {
@@ -34,7 +35,10 @@ app.use(
       if (env.CORS_ORIGINS.includes(origin)) {
         return callback(null, true);
       }
-      return callback(new Error(`Origin '${origin}' not allowed by CORS policy`));
+      const corsErr = new Error(`Origin '${origin}' not allowed by CORS policy`) as Error & { status?: number; code?: string };
+      corsErr.status = 403;
+      corsErr.code = 'CORS_ORIGIN_FORBIDDEN';
+      return callback(corsErr);
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -85,12 +89,35 @@ app.get('/health', (_req: Request, res: Response) => {
 });
 
 // Standard Error Handler conforming to API contract
-app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
+app.use((err: Error & { status?: number; code?: string; type?: string }, req: Request, res: Response, _next: NextFunction) => {
   const requestId = req.requestId || 'unknown';
+
+  if (err.code === 'CORS_ORIGIN_FORBIDDEN' || err.status === 403) {
+    res.status(403).json({
+      error: {
+        code: 'CORS_ORIGIN_FORBIDDEN',
+        message: 'Cross-origin request blocked by CORS policy',
+        requestId,
+      },
+    });
+    return;
+  }
+
+  if (err instanceof SyntaxError && (err.status === 400 || err.type === 'entity.parse.failed')) {
+    res.status(400).json({
+      error: {
+        code: 'INVALID_JSON',
+        message: 'Malformed JSON request payload',
+        requestId,
+      },
+    });
+    return;
+  }
+
   res.status(500).json({
     error: {
       code: 'INTERNAL_SERVER_ERROR',
-      message: err.message || 'An unexpected error occurred',
+      message: sanitizeErrorMessage(err, 'An unexpected error occurred'),
       requestId,
     },
   });

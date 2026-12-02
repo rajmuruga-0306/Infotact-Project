@@ -11,6 +11,7 @@ import {
 } from '@ledgerguard/shared';
 import { usageService, UsageService } from './usageService.js';
 import { getRedisClient } from '../../redis/client.js';
+import { sanitizeErrorMessage } from '../../utils/sanitizeError.js';
 
 export class UsageController {
   constructor(
@@ -303,6 +304,17 @@ export class UsageController {
       return;
     }
 
+    if (message.startsWith('SIMULATION_PROHIBITED_IN_PRODUCTION')) {
+      res.status(400).json({
+        error: {
+          code: 'SIMULATION_PROHIBITED_IN_PRODUCTION',
+          message: 'Failure simulation headers are prohibited in production environments',
+          requestId,
+        },
+      });
+      return;
+    }
+
     if (message.startsWith('IDEMPOTENCY_PAYLOAD_MISMATCH')) {
       res.status(409).json({
         error: {
@@ -317,7 +329,7 @@ export class UsageController {
     res.status(500).json({
       error: {
         code: 'INTERNAL_SERVER_ERROR',
-        message,
+        message: sanitizeErrorMessage(err, 'An unexpected internal error occurred'),
         requestId,
       },
     });

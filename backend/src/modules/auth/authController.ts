@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { AuthService } from './authService.js';
 import { getRefreshTokenCookieOptions } from '../../gateway/csrfProtect.js';
+import { sanitizeErrorMessage } from '../../utils/sanitizeError.js';
 
 export class AuthController {
   private service: AuthService;
@@ -17,11 +18,12 @@ export class AuthController {
       const result = await this.service.registerOrg(req.body, clientIp, requestId);
       res.status(201).json(result);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Registration failed';
-      if (message.includes('ALREADY_EXISTS')) {
+      const rawMessage = err instanceof Error ? err.message : 'Registration failed';
+      const message = sanitizeErrorMessage(rawMessage, 'Registration failed');
+      if (rawMessage.includes('ALREADY_EXISTS')) {
         res.status(409).json({
           error: {
-            code: message.includes('SLUG') ? 'SLUG_ALREADY_EXISTS' : 'EMAIL_ALREADY_EXISTS',
+            code: rawMessage.includes('SLUG') ? 'SLUG_ALREADY_EXISTS' : 'EMAIL_ALREADY_EXISTS',
             message,
             requestId,
           },

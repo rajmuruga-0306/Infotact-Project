@@ -3,6 +3,7 @@ import { Connection, Types } from 'mongoose';
 import { getControlModels, IOrganization } from '../models/control/index.js';
 import { TenantModels } from '../models/tenant/index.js';
 import { tenantConnectionManager, TenantConnectionManager } from './tenantConnectionManager.js';
+import { sanitizeErrorMessage } from '../utils/sanitizeError.js';
 
 export interface TenantContext {
   org: IOrganization;
@@ -169,7 +170,7 @@ export function createTenantContextMiddleware(options: TenantContextMiddlewareOp
       res.status(500).json({
         error: {
           code: 'TENANT_CONNECTION_ERROR',
-          message: err instanceof Error ? err.message : 'Failed to connect to tenant database',
+          message: sanitizeErrorMessage(err, 'Failed to connect to tenant database'),
           requestId,
         },
       });

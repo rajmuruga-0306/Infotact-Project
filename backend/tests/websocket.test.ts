@@ -8,7 +8,7 @@ import { RedisMemoryServer } from 'redis-memory-server';
 import { Redis } from 'ioredis';
 import { SOCKET_EVENTS } from '@ledgerguard/shared';
 import { JwtService } from '../src/gateway/jwt/jwtService.js';
-import { getRedisClient, setRedisClient } from '../src/redis/client.js';
+import { getRedisClient, setRedisClient, revokeFamily } from '../src/redis/client.js';
 import {
   initSocketServer,
   setSocketServer,
@@ -103,8 +103,8 @@ describe('Real-Time WebSockets & Tenant Room Isolation Tests (Phase 6 Gate)', ()
       familyId: 'fam_revoked_ws',
     });
 
-    // Mark fam_revoked_ws as revoked in Redis
-    await redisClient.set('token:family:revoked:fam_revoked_ws', '1');
+    // Mark fam_revoked_ws as revoked in Redis via atomic revokeFamily Lua script
+    await revokeFamily('fam_revoked_ws', 900, redisClient);
   }, 30000);
 
   afterAll(async () => {
