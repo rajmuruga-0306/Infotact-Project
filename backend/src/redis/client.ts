@@ -49,9 +49,10 @@ export function getRedisClient(customUrl?: string): Redis {
       maxRetriesPerRequest: 3,
       enableReadyCheck: true,
       lazyConnect: false,
+      connectTimeout: 10000,
       retryStrategy: (times) => {
-        // Exponential backoff, up to 2 seconds
-        return Math.min(times * 100, 2000);
+        // Exponential backoff, capped at 3 seconds
+        return Math.min(times * 150, 3000);
       },
     });
 
@@ -59,6 +60,13 @@ export function getRedisClient(customUrl?: string): Redis {
       if (process.env.NODE_ENV !== 'test') {
         // eslint-disable-next-line no-console
         console.error('[Redis Client Error]:', err.message);
+      }
+    });
+
+    redisInstance.on('reconnecting', (delayMs: number) => {
+      if (process.env.NODE_ENV !== 'test') {
+        // eslint-disable-next-line no-console
+        console.warn(`[Redis Client]: Reconnecting in ${delayMs}ms...`);
       }
     });
 
@@ -210,6 +218,18 @@ export async function isFamilyRevoked(
 ): Promise<boolean> {
   const exists = await client.exists(`revoked_family:${familyId}`);
   return exists === 1;
+}
+
+/**
+ * Verifies Redis connectivity via PING with bounded timeout.
+ */
+export async function checkRedisHealth(client: Redis = getRedisClient()): Promise<boolean> {
+  try {
+    const res = await client.ping();
+    return res === 'PONG';
+  } catch {
+    return false;
+  }
 }
 
 /**

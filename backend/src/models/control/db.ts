@@ -37,10 +37,56 @@ export function getControlDbConnection(customUri?: string): Connection {
       maxPoolSize: 5,
       minPoolSize: 0,
       autoIndex: true,
+      serverSelectionTimeoutMS: 10000,
+      socketTimeoutMS: 45000,
+    });
+
+    controlConn.on('error', (err) => {
+      if (process.env.NODE_ENV !== 'test') {
+        // eslint-disable-next-line no-console
+        console.error('[Control DB Error]:', err instanceof Error ? err.message : 'Connection error');
+      }
+    });
+
+    controlConn.on('disconnected', () => {
+      if (process.env.NODE_ENV !== 'test') {
+        // eslint-disable-next-line no-console
+        console.warn('[Control DB]: Disconnected from MongoDB');
+      }
     });
   }
 
   return controlConn;
+}
+
+/**
+ * Establishes and verifies connectivity to the control database, initializing indexes.
+ */
+export async function connectControlDb(): Promise<Connection> {
+  const conn = getControlDbConnection();
+  await conn.asPromise();
+  await Promise.all([
+    getOrganizationModel(conn).init(),
+    getUserModel(conn).init(),
+    getOrganizationMembershipModel(conn).init(),
+    getPlatformAuditLogModel(conn).init(),
+  ]);
+  return conn;
+}
+
+/**
+ * Checks whether the control database connection is ready and responsive.
+ */
+export async function checkControlDbHealth(): Promise<boolean> {
+  try {
+    if (!controlConn || controlConn.readyState !== 1) {
+      return false;
+    }
+    await controlConn.db?.admin().ping();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

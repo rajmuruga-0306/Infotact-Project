@@ -18,6 +18,19 @@ import type {
 
 const TOKEN_KEY = 'lg_access_token';
 
+/**
+ * Resolves the target request URL while keeping canonical `/api/v1/...` path for cryptographic signing.
+ * Supports same-origin / Vite proxy (`VITE_API_URL` unset) and split-origin production deployments.
+ */
+function resolveApiUrl(path: string): string {
+  const configured = import.meta.env.VITE_API_URL?.trim();
+  if (!configured) {
+    return path;
+  }
+  const normalizedBase = configured.replace(/\/+$/, '').replace(/\/api\/v1$/, '');
+  return `${normalizedBase}${path}`;
+}
+
 export function getAccessToken(): string | null {
   try {
     return localStorage.getItem(TOKEN_KEY);
@@ -101,7 +114,7 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     }
   }
 
-  const response = await fetch(path, {
+  const response = await fetch(resolveApiUrl(path), {
     ...options,
     method,
     headers,

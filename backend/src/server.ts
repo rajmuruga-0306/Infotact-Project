@@ -1,33 +1,76 @@
 import { createServer } from 'node:http';
 import { app } from './app.js';
 import { env } from './config/env.js';
-import { initSocketServer } from './websocket/index.js';
+import { initSocketServer, getSocketServer } from './websocket/index.js';
+import { connectControlDb, closeControlDbConnection } from './models/control/db.js';
+import { getRedisClient, checkRedisHealth, closeRedisClient } from './redis/client.js';
+import { tenantConnectionManager } from './tenancy/tenantConnectionManager.js';
 
-const httpServer = createServer(app);
-initSocketServer(httpServer);
+async function bootstrap(): Promise<void> {
+  try {
+    // 1. Verify Control MongoDB connection & initialize indexes before accepting traffic
+    await connectControlDb();
 
-const server = httpServer.listen(env.PORT, '0.0.0.0', () => {
-  // eslint-disable-next-line no-console
-  console.log(`[LedgerGuard] Server & WebSockets listening on http://0.0.0.0:${env.PORT} (NODE_ENV=${env.NODE_ENV})`);
-});
-
-// Graceful shutdown handling
-const handleShutdown = (signal: string) => {
-  // eslint-disable-next-line no-console
-  console.log(`[LedgerGuard] Received ${signal}. Closing HTTP server...`);
-  server.close(() => {
+    // 2. Verify Redis connectivity
+    const redis = getRedisClient();
+    const redisOk = await checkRedisHealth(redis);
+    if (!redisOk) {
+      throw new Error('Redis PING failed during startup');
+    }
+  } catch (err: unknown) {
     // eslint-disable-next-line no-console
-    console.log('[LedgerGuard] HTTP server closed gracefully.');
-    process.exit(0);
+    console.error(
+      '[LedgerGuard Startup Fatal]: Failed to initialize core infrastructure (MongoDB/Redis):',
+      err instanceof Error ? err.message : 'Unknown connection error'
+    );
+    process.exit(1);
+  }
+
+  const httpServer = createServer(app);
+  initSocketServer(httpServer);
+
+  const server = httpServer.listen(env.PORT, '0.0.0.0', () => {
+    // eslint-disable-next-line no-console
+    console.log(`[LedgerGuard] Server & WebSockets listening on http://0.0.0.0:${env.PORT} (NODE_ENV=${env.NODE_ENV})`);
   });
 
-  // Force close if graceful termination hangs
-  setTimeout(() => {
-    // eslint-disable-next-line no-console
-    console.error('[LedgerGuard] Forced shutdown after timeout.');
-    process.exit(1);
-  }, 10000).unref();
-};
+  // Graceful shutdown handling
+  let shuttingDown = false;
+  const handleShutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
 
-process.on('SIGTERM', () => handleShutdown('SIGTERM'));
-process.on('SIGINT', () => handleShutdown('SIGINT'));
+    // eslint-disable-next-line no-console
+    console.log(`[LedgerGuard] Received ${signal}. Closing HTTP server and backing connections...`);
+
+    const forceTimer = setTimeout(() => {
+      // eslint-disable-next-line no-console
+      console.error('[LedgerGuard] Forced shutdown after timeout.');
+      process.exit(1);
+    }, 10000);
+    if (forceTimer.unref) forceTimer.unref();
+
+    try {
+      const io = getSocketServer();
+      if (io) {
+        await new Promise<void>((resolve) => io.close(() => resolve()));
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await tenantConnectionManager.closeAll();
+      await closeControlDbConnection();
+      await closeRedisClient();
+      // eslint-disable-next-line no-console
+      console.log('[LedgerGuard] Graceful shutdown completed.');
+      process.exit(0);
+    } catch (err: unknown) {
+      // eslint-disable-next-line no-console
+      console.error('[LedgerGuard] Error during shutdown:', err instanceof Error ? err.message : err);
+      process.exit(1);
+    }
+  };
+
+  process.on('SIGTERM', () => void handleShutdown('SIGTERM'));
+  process.on('SIGINT', () => void handleShutdown('SIGINT'));
+}
+
+void bootstrap();

@@ -46,7 +46,8 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
   const io: TypedSocketServer = new SocketIOServer(httpServer, {
     cors: {
       origin: (origin, callback) => {
-        if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes('*')) {
+        const allowWildcard = process.env.NODE_ENV !== 'production' && allowedOrigins.includes('*');
+        if (!origin || allowedOrigins.includes(origin) || allowWildcard) {
           return callback(null, true);
         }
         return callback(new Error(`WebSocket origin '${origin}' not allowed by CORS`));

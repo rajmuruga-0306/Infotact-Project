@@ -58,8 +58,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
 
-    // Connect to WebSocket server using current JWT token
-    const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io('/', {
+    // Connect to WebSocket server using current JWT token and configured production URL (if any)
+    const socketTarget = import.meta.env.VITE_SOCKET_URL?.trim() || '/';
+    const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(socketTarget, {
       auth: { token: accessToken },
       transports: ['websocket', 'polling'],
       reconnection: true,

@@ -4,47 +4,107 @@ import dotenv from 'dotenv';
 // Load environment variables from .env if present
 dotenv.config();
 
-export const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().int().positive().default(7860),
-  DEMO_MODE: z
-    .string()
-    .transform((val) => val === 'true')
-    .default('false'),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+function isValidBase64Pem(b64Value: string, expectedMarker: 'PRIVATE KEY' | 'PUBLIC KEY'): boolean {
+  try {
+    const decoded = Buffer.from(b64Value.trim(), 'base64').toString('utf-8');
+    return decoded.includes(`-----BEGIN`) && decoded.includes(expectedMarker) && decoded.includes('-----END');
+  } catch {
+    return false;
+  }
+}
 
-  // Database
-  MONGODB_URI: z.string().min(1, 'MONGODB_URI is required'),
-  CONTROL_DB_NAME: z.string().default('ledgerguard_control'),
-  MAX_TENANT_CONNECTIONS: z.coerce.number().int().positive().default(10),
-  IDLE_CONNECTION_TIMEOUT_MS: z.coerce.number().int().positive().default(300000),
+export const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+    PORT: z.coerce.number().int().positive().default(7860),
+    DEMO_MODE: z
+      .string()
+      .transform((val) => val === 'true')
+      .default('false'),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 
-  // Redis
-  REDIS_URL: z.string().min(1, 'REDIS_URL is required'),
+    // Database
+    MONGODB_URI: z
+      .string()
+      .min(1, 'MONGODB_URI is required')
+      .refine(
+        (uri) => uri.startsWith('mongodb://') || uri.startsWith('mongodb+srv://'),
+        'MONGODB_URI must start with mongodb:// or mongodb+srv://'
+      ),
+    CONTROL_DB_NAME: z.string().min(1).default('ledgerguard_control'),
+    MAX_TENANT_CONNECTIONS: z.coerce.number().int().positive().default(10),
+    IDLE_CONNECTION_TIMEOUT_MS: z.coerce.number().int().positive().default(300000),
 
-  // API Gateway JWT (RS256)
-  JWT_KEY_ID: z.string().default('lg-gw-1'),
-  JWT_PRIVATE_KEY: z.string().min(1, 'JWT_PRIVATE_KEY (Base64 PEM) is required'),
-  JWT_PUBLIC_KEY: z.string().min(1, 'JWT_PUBLIC_KEY (Base64 PEM) is required'),
-  JWT_PREVIOUS_KEY_ID: z.string().optional(),
-  JWT_PREVIOUS_PUBLIC_KEY: z.string().optional(),
-  JWT_ISSUER: z.string().default('ledgerguard-gateway'),
-  JWT_AUDIENCE: z.string().default('ledgerguard-api'),
-  JWT_EXPIRES_IN: z.coerce.number().int().positive().default(900),
+    // Redis
+    REDIS_URL: z
+      .string()
+      .min(1, 'REDIS_URL is required')
+      .refine(
+        (url) => url.startsWith('redis://') || url.startsWith('rediss://'),
+        'REDIS_URL must start with redis:// or rediss://'
+      ),
 
-  // CORS
-  CORS_ORIGINS: z
-    .string()
-    .transform((val) => val.split(',').map((s) => s.trim()).filter(Boolean))
-    .refine((origins) => origins.length > 0, 'At least one CORS origin must be specified')
-    .refine((origins) => !origins.includes('*'), 'CORS wildcard (*) is strictly prohibited'),
+    // API Gateway JWT (RS256)
+    JWT_KEY_ID: z.string().min(1).default('lg-gw-1'),
+    JWT_PRIVATE_KEY: z.string().min(1, 'JWT_PRIVATE_KEY (Base64 PEM) is required'),
+    JWT_PUBLIC_KEY: z.string().min(1, 'JWT_PUBLIC_KEY (Base64 PEM) is required'),
+    JWT_PREVIOUS_KEY_ID: z.string().optional(),
+    JWT_PREVIOUS_PUBLIC_KEY: z.string().optional(),
+    JWT_ISSUER: z.string().min(1).default('ledgerguard-gateway'),
+    JWT_AUDIENCE: z.string().min(1).default('ledgerguard-api'),
+    JWT_EXPIRES_IN: z.coerce.number().int().positive().default(900),
 
-  // Rate Limiting
-  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
-  RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
-  AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900000),
-  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
-});
+    // CORS & Cookies
+    CORS_ORIGINS: z
+      .string()
+      .transform((val) => val.split(',').map((s) => s.trim()).filter(Boolean))
+      .refine((origins) => origins.length > 0, 'At least one CORS origin must be specified')
+      .refine((origins) => !origins.includes('*'), 'CORS wildcard (*) is strictly prohibited')
+      .refine(
+        (origins) =>
+          origins.every((origin) => {
+            try {
+              const parsed = new URL(origin);
+              return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !origin.endsWith('/');
+            } catch {
+              return false;
+            }
+          }),
+        'CORS_ORIGINS entries must be valid http(s):// origins without trailing slashes'
+      ),
+    COOKIE_DOMAIN: z.string().trim().min(1).optional(),
+
+    // Rate Limiting
+    RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
+    RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
+    AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900000),
+    AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+  })
+  .superRefine((data, ctx) => {
+    if (data.NODE_ENV === 'production') {
+      if (data.DEMO_MODE) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['DEMO_MODE'],
+          message: 'DEMO_MODE must be false in production environments',
+        });
+      }
+      if (!isValidBase64Pem(data.JWT_PRIVATE_KEY, 'PRIVATE KEY')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['JWT_PRIVATE_KEY'],
+          message: 'JWT_PRIVATE_KEY must be a valid Base64-encoded PEM RSA private key in production',
+        });
+      }
+      if (!isValidBase64Pem(data.JWT_PUBLIC_KEY, 'PUBLIC KEY')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['JWT_PUBLIC_KEY'],
+          message: 'JWT_PUBLIC_KEY must be a valid Base64-encoded PEM RSA public key in production',
+        });
+      }
+    }
+  });
 
 export type Env = z.infer<typeof envSchema>;
 

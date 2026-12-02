@@ -31,6 +31,14 @@ export function getRefreshTokenCookieOptions(domainOverride?: string) {
 }
 
 /**
+ * Returns matching cookie options for clearing the refresh token cookie across environments.
+ */
+export function getClearRefreshTokenCookieOptions(domainOverride?: string) {
+  const { maxAge: _maxAge, ...clearOpts } = getRefreshTokenCookieOptions(domainOverride);
+  return clearOpts;
+}
+
+/**
  * CSRF defense middleware for cookie-authenticated mutation endpoints.
  * Validates Origin header against CORS_ORIGINS and verifies the presence of
  * a custom CSRF header that cross-site form submissions cannot forge.

@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, murugaraj-ledgerguard]
   pull_request:
-    branches: [main]
+    branches: [main, murugaraj-ledgerguard]
 
 jobs:
   lint-typecheck-test-build:
@@ -36,5 +36,5 @@ jobs:
       - name: Run automated test suite
         run: npm run test
 
-      - name: Verify build artifacts
+      - name: Verify production build artifacts
         run: npm run build

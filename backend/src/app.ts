@@ -8,6 +8,8 @@ import { authRoutes } from './modules/auth/index.js';
 import { ledgerRouter } from './modules/ledger/index.js';
 import { usageRouter } from './modules/usage/index.js';
 import { sanitizeErrorMessage } from './utils/sanitizeError.js';
+import { checkControlDbHealth } from './models/control/db.js';
+import { checkRedisHealth } from './redis/client.js';
 
 // Extend Express Request type to include rawBody and requestId
 declare global {
@@ -20,6 +22,11 @@ declare global {
 }
 
 export const app = express();
+
+// Trust reverse proxy headers in production (Render/Nginx/Cloudflare) for accurate req.ip & Secure cookies
+if (env.NODE_ENV === 'production') {
+  app.set('trust proxy', 1);
+}
 
 // Security headers via Helmet
 app.use(helmet());
@@ -79,12 +86,27 @@ app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/ledger', ledgerRouter);
 app.use('/api/v1/usage', usageRouter);
 
-// Basic health check route
+// Basic liveness health check route
 app.get('/health', (_req: Request, res: Response) => {
   res.status(200).json({
     status: 'ok',
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
+  });
+});
+
+// Readiness probe verifying Control MongoDB and Redis connectivity
+app.get('/ready', async (_req: Request, res: Response) => {
+  const [mongodbReady, redisReady] = await Promise.all([checkControlDbHealth(), checkRedisHealth()]);
+  const allReady = mongodbReady && redisReady;
+
+  res.status(allReady ? 200 : 503).json({
+    status: allReady ? 'ready' : 'degraded',
+    checks: {
+      mongodb: mongodbReady ? 'ok' : 'unavailable',
+      redis: redisReady ? 'ok' : 'unavailable',
+    },
+    timestamp: new Date().toISOString(),
   });
 });
 

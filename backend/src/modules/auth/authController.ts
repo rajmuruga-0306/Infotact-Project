@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { AuthService } from './authService.js';
-import { getRefreshTokenCookieOptions } from '../../gateway/csrfProtect.js';
+import { getRefreshTokenCookieOptions, getClearRefreshTokenCookieOptions } from '../../gateway/csrfProtect.js';
 import { sanitizeErrorMessage } from '../../utils/sanitizeError.js';
 
 export class AuthController {
@@ -93,8 +93,8 @@ export class AuthController {
       res.status(200).json(responseBody);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Token refresh failed';
-      // Clear compromised/invalid cookie
-      res.clearCookie('refreshToken', { path: '/api/v1/auth' });
+      // Clear compromised/invalid cookie with matching environment attributes
+      res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
 
       res.status(401).json({
         error: {
@@ -116,8 +116,8 @@ export class AuthController {
       await this.service.logout(familyId, clientIp, requestId, refreshToken);
     }
 
-    // Clear refresh token cookie on client
-    res.clearCookie('refreshToken', { path: '/api/v1/auth' });
+    // Clear refresh token cookie on client with matching environment attributes
+    res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
 
     res.status(200).json({
       message: 'Logged out successfully. Active sessions revoked.',

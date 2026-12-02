@@ -1,15 +1,22 @@
 import { describe, it, expect } from 'vitest';
+import { generateKeyPairSync } from 'node:crypto';
 import { validateEnv } from './env.js';
 
 describe('Environment Configuration Validation', () => {
+  const keys = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+
   const validProductionEnv = {
     NODE_ENV: 'production',
     PORT: '7860',
     DEMO_MODE: 'false',
     MONGODB_URI: 'mongodb+srv://admin:pass@cluster0.example.net/?retryWrites=true&w=majority',
     REDIS_URL: 'rediss://default:token@host.upstash.io:6379',
-    JWT_PRIVATE_KEY: 'LS0tLS1CRUdJTi...Key',
-    JWT_PUBLIC_KEY: 'LS0tLS1CRUdJTi...Pub',
+    JWT_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
+    JWT_PUBLIC_KEY: Buffer.from(keys.publicKey).toString('base64'),
     CORS_ORIGINS: 'https://ledgerguard.vercel.app,https://admin.ledgerguard.vercel.app',
   };
 
@@ -32,20 +39,63 @@ describe('Environment Configuration Validation', () => {
     expect(() => validateEnv(invalidEnv)).toThrow(/CORS wildcard \(\*\) is strictly prohibited/);
   });
 
-  it('rejects missing MONGODB_URI in production', () => {
-    const invalidEnv = {
-      ...validProductionEnv,
-      MONGODB_URI: '',
-    };
-    expect(() => validateEnv(invalidEnv)).toThrow(/MONGODB_URI is required/);
+  it('rejects malformed CORS origin or trailing slash', () => {
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        CORS_ORIGINS: 'https://ledgerguard.vercel.app/',
+      })
+    ).toThrow(/CORS_ORIGINS entries must be valid/);
   });
 
-  it('rejects missing JWT keys in production', () => {
-    const invalidEnv = {
-      ...validProductionEnv,
-      JWT_PRIVATE_KEY: '',
-    };
-    expect(() => validateEnv(invalidEnv)).toThrow(/JWT_PRIVATE_KEY/);
+  it('rejects missing or invalid MONGODB_URI in production', () => {
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        MONGODB_URI: '',
+      })
+    ).toThrow(/MONGODB_URI is required/);
+
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        MONGODB_URI: 'postgres://localhost:5432/db',
+      })
+    ).toThrow(/MONGODB_URI must start with mongodb/);
+  });
+
+  it('rejects invalid REDIS_URL scheme', () => {
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        REDIS_URL: 'http://localhost:6379',
+      })
+    ).toThrow(/REDIS_URL must start with redis/);
+  });
+
+  it('rejects missing or invalid JWT PEM keys in production', () => {
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        JWT_PRIVATE_KEY: '',
+      })
+    ).toThrow(/JWT_PRIVATE_KEY/);
+
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        JWT_PRIVATE_KEY: 'bm90LWEtcGVtLWtleQ==',
+      })
+    ).toThrow(/Base64-encoded PEM RSA private key/);
+  });
+
+  it('rejects DEMO_MODE=true in production', () => {
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        DEMO_MODE: 'true',
+      })
+    ).toThrow(/DEMO_MODE must be false in production/);
   });
 
   it('allows safe test configuration defaults in test mode', () => {
