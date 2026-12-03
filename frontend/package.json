@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "exit 0",
-    "test": "exit 0"
+    "test": "node --test tests/frontend.test.ts"
   },
   "dependencies": {
     "@ledgerguard/shared": "*",

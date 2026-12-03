@@ -24,8 +24,12 @@ const TOKEN_KEY = 'lg_access_token';
  * Resolves the target request URL while keeping canonical `/api/v1/...` path for cryptographic signing.
  * Supports same-origin / Vite proxy (`VITE_API_URL` unset) and split-origin production deployments.
  */
-function resolveApiUrl(path: string): string {
-  const configured = import.meta.env.VITE_API_URL?.trim();
+export function resolveApiUrl(path: string, configuredBase?: string): string {
+  const envBase =
+    configuredBase !== undefined
+      ? configuredBase
+      : (import.meta as { env?: { VITE_API_URL?: string } }).env?.VITE_API_URL;
+  const configured = envBase?.trim();
   if (!configured) {
     return path;
   }
@@ -69,6 +73,52 @@ export interface RequestOptions extends RequestInit {
   body?: any;
   skipAuth?: boolean;
   skipSignature?: boolean;
+  _isRetryAfterRefresh?: boolean;
+}
+
+let inFlightRefresh: Promise<string | null> | null = null;
+
+/**
+ * Performs a single-flight access token refresh using the HttpOnly refresh cookie.
+ * Prevents concurrent 401 responses from racing token rotation and triggering reuse detection.
+ */
+async function refreshAccessTokenSingleFlight(): Promise<string | null> {
+  if (inFlightRefresh) {
+    return inFlightRefresh;
+  }
+
+  inFlightRefresh = (async () => {
+    try {
+      const response = await fetch(resolveApiUrl('/api/v1/auth/refresh'), {
+        method: 'POST',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+      });
+
+      if (!response.ok) {
+        setAccessToken(null);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('lg:session-expired'));
+        }
+        return null;
+      }
+
+      const data = (await response.json()) as { accessToken?: string };
+      if (data.accessToken) {
+        setAccessToken(data.accessToken);
+        return data.accessToken;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+
+  return inFlightRefresh;
 }
 
 export async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -123,6 +173,21 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     body: requestBody,
     credentials: 'include', // Sends HttpOnly refreshToken cookie
   });
+
+  // Transparent single-flight token refresh on 401 for authenticated routes
+  if (
+    response.status === 401 &&
+    !options.skipAuth &&
+    !options._isRetryAfterRefresh &&
+    !path.startsWith('/api/v1/auth/login') &&
+    !path.startsWith('/api/v1/auth/refresh') &&
+    !path.startsWith('/api/v1/auth/register-org')
+  ) {
+    const newToken = await refreshAccessTokenSingleFlight();
+    if (newToken) {
+      return apiFetch<T>(path, { ...options, _isRetryAfterRefresh: true });
+    }
+  }
 
   if (!response.ok) {
     let errorCode = 'REQUEST_FAILED';

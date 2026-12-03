@@ -229,13 +229,17 @@ All routes require JWT + `tenantContext` + `verifyTenantSignature`.
 # TypeScript type-checking across shared, backend, and frontend
 npm run typecheck
 
-# Run full automated test suite (Vitest + in-memory MongoDB Replica Set & Redis)
+# Run full automated test suite (Backend Vitest suites + Frontend Node tests)
 npm test
 
-# Run a specific backend test file
+# Run specific backend integration and end-to-end test suites
+npm test --workspace=backend -- tests/e2eWorkflow.integration.test.ts
 npm test --workspace=backend -- tests/reliabilityAndSecurity.integration.test.ts
 npm test --workspace=backend -- tests/usage.integration.test.ts
 npm test --workspace=backend -- tests/ledger.integration.test.ts
+
+# Run frontend unit tests
+npm test --workspace=frontend
 
 # Build all workspaces (shared, backend, frontend)
 npm run build

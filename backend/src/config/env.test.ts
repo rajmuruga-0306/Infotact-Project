@@ -105,4 +105,14 @@ describe('Environment Configuration Validation', () => {
     expect(testConfig.REDIS_URL).toBeDefined();
     expect(testConfig.JWT_PRIVATE_KEY).toBeDefined();
   });
+
+  it('rejects malformed JWT_PREVIOUS_PUBLIC_KEY in production', () => {
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        JWT_PREVIOUS_KEY_ID: 'lg-gw-0',
+        JWT_PREVIOUS_PUBLIC_KEY: 'aW52YWxpZC1rZXk=',
+      })
+    ).toThrow(/JWT_PREVIOUS_PUBLIC_KEY/);
+  });
 });

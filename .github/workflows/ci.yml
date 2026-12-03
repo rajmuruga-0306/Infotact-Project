@@ -37,4 +37,9 @@ jobs:
         run: npm run test
 
       - name: Verify production build artifacts
-        run: npm run build
+        run: |
+          npm run build
+          test -f shared/dist/index.js
+          test -f backend/dist/server.js
+          test -f backend/dist/redis/lua/lockRelease.lua
+          test -f frontend/dist/index.html

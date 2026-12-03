@@ -103,6 +103,13 @@ export const envSchema = z
           message: 'JWT_PUBLIC_KEY must be a valid Base64-encoded PEM RSA public key in production',
         });
       }
+      if (data.JWT_PREVIOUS_PUBLIC_KEY && !isValidBase64Pem(data.JWT_PREVIOUS_PUBLIC_KEY, 'PUBLIC KEY')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['JWT_PREVIOUS_PUBLIC_KEY'],
+          message: 'JWT_PREVIOUS_PUBLIC_KEY must be a valid Base64-encoded PEM RSA public key in production',
+        });
+      }
     }
   });
 

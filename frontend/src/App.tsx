@@ -11,6 +11,7 @@ import { ResourceBreakdownChart } from './components/ResourceBreakdownChart';
 import { LiveLedgerFeed } from './components/LiveLedgerFeed';
 import { UsageMeterForm } from './components/UsageMeterForm';
 import { AuthForms } from './components/AuthForms';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Shield, Lock, RefreshCw, Building2 } from 'lucide-react';
 
 export default function App() {
@@ -39,8 +40,9 @@ export default function App() {
   };
 
   return (
-    <SocketProvider>
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased">
+    <ErrorBoundary>
+      <SocketProvider>
+        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased">
         {/* Navigation Bar */}
         <Navbar />
 
@@ -131,5 +133,6 @@ export default function App() {
         </footer>
       </div>
     </SocketProvider>
+    </ErrorBoundary>
   );
 }

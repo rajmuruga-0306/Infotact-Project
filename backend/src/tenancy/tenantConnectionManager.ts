@@ -50,6 +50,13 @@ export class TenantConnectionManager {
   }
 
   /**
+   * Updates the base MongoDB cluster URI used for future tenant connections (useful in integration tests).
+   */
+  setBaseClusterUri(uri: string): void {
+    this.baseClusterUri = uri;
+  }
+
+  /**
    * Acquires or creates an isolated MongoDB connection for the given tenant.
    * Updates LRU recency timestamp. Deduplicates concurrent in-flight acquisitions.
    */

@@ -104,10 +104,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     initSession();
 
+    const handleSessionExpired = () => {
+      if (mounted) {
+        queryClient.clear();
+        setStoredToken(null);
+        setAccessTokenState(null);
+        setUser(null);
+        setCurrentOrg(null);
+        setOrganizations([]);
+        setError('Your session has expired. Please sign in again.');
+      }
+    };
+
+    window.addEventListener('lg:session-expired', handleSessionExpired);
+
     return () => {
       mounted = false;
+      window.removeEventListener('lg:session-expired', handleSessionExpired);
     };
-  }, []);
+  }, [queryClient]);
 
   const login = useCallback(async (input: LoginInput) => {
     setIsLoading(true);
