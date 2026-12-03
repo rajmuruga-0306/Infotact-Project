@@ -1,42 +1,44 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useAuth } from '../context/AuthContext';
 import { ledgerApi, usageApi } from '../api/apiClient';
+import { formatCurrency } from '../utils/format';
 import { Wallet, ShieldCheck, Gauge, Activity, ArrowUpRight, ArrowDownRight, RefreshCw, AlertCircle } from 'lucide-react';
 
-function formatCurrency(minor: number | string | undefined): string {
-  if (minor === undefined || minor === null) return '$0.00';
-  const val = Number(minor) / 100;
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(val);
+interface KpiCardsProps {
+  range: '7d' | '30d' | '12m';
 }
 
-export const KpiCards: React.FC = () => {
+export const KpiCards: React.FC<KpiCardsProps> = ({ range }) => {
+  const { currentOrg } = useAuth();
+  const orgId = currentOrg?.id;
+
   const {
     data: balance,
     isLoading: isBalanceLoading,
     isFetching: isBalanceFetching,
     error: balanceError,
   } = useQuery({
-    queryKey: ['balance'],
+    queryKey: ['balance', orgId],
     queryFn: ledgerApi.getBalance,
+    enabled: !!orgId,
     refetchInterval: 30000,
   });
 
   const {
     data: analytics,
     isLoading: isAnalyticsLoading,
+    isFetching: isAnalyticsFetching,
     error: analyticsError,
   } = useQuery({
-    queryKey: ['analytics', '30d'],
-    queryFn: () => usageApi.getAnalytics('30d'),
+    queryKey: ['analytics', orgId, range],
+    queryFn: () => usageApi.getAnalytics(range),
+    enabled: !!orgId,
     refetchInterval: 30000,
   });
 
   const isLoading = isBalanceLoading || isAnalyticsLoading;
+  const currency = balance?.currency || analytics?.summary?.currency || 'USD';
 
   // Monthly limit progress calculation
   const monthlySpendMinor = Number(balance?.currentMonthSpendMinor || 0);
@@ -54,13 +56,14 @@ export const KpiCards: React.FC = () => {
     limitTextColor = 'text-amber-400 font-semibold';
   }
 
-  const successRate = analytics?.summary?.transactionSuccessRate ?? 100;
   const totalTxCount = analytics?.summary?.totalTransactions ?? 0;
+  const successRate = analytics?.summary?.transactionSuccessRate;
+  const totalMeteredUnits = (analytics?.resourceBreakdown || []).reduce((acc, item) => acc + item.totalUnits, 0);
   const balanceVal = Number(balance?.balanceMinor || 0);
   const isNegative = balanceVal < 0;
 
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 mb-6">
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
       {/* 1. Current Account Balance */}
       <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/90 p-5 shadow-lg backdrop-blur-sm">
         <div className="flex items-center justify-between">
@@ -70,19 +73,17 @@ export const KpiCards: React.FC = () => {
           </div>
         </div>
         <div className="mt-3">
-          <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold tracking-tight text-white font-mono">
-              {balanceError ? (
-                <span className="text-rose-400 text-sm font-sans flex items-center gap-1">
-                  <AlertCircle className="h-4 w-4" /> Sync Error
-                </span>
-              ) : isLoading ? (
-                '...'
-              ) : (
-                formatCurrency(balance?.balanceMinor)
-              )}
+          {balanceError ? (
+            <span className="text-rose-400 text-xs font-medium flex items-center gap-1.5 py-1">
+              <AlertCircle className="h-4 w-4 shrink-0" /> Sync Error
             </span>
-            {!balanceError && (
+          ) : isLoading ? (
+            <div className="h-8 w-28 rounded-lg bg-slate-800 animate-pulse" />
+          ) : (
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <span className="text-2xl font-bold tracking-tight text-white font-mono">
+                {formatCurrency(balance?.balanceMinor, currency)}
+              </span>
               <span
                 className={`inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
                   isNegative
@@ -100,9 +101,9 @@ export const KpiCards: React.FC = () => {
                   </>
                 )}
               </span>
-            )}
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
+            </div>
+          )}
+          <p className="mt-1.5 text-xs text-slate-400">
             {balanceError ? 'Failed to fetch ledger balance' : 'Double-entry posted account balance'}
           </p>
         </div>
@@ -122,19 +123,19 @@ export const KpiCards: React.FC = () => {
           </div>
         </div>
         <div className="mt-3">
-          <div className="text-2xl font-bold tracking-tight text-white font-mono">
-            {balanceError ? (
-              <span className="text-rose-400 text-sm font-sans flex items-center gap-1">
-                <AlertCircle className="h-4 w-4" /> Unavailable
-              </span>
-            ) : isLoading ? (
-              '...'
-            ) : (
-              formatCurrency(balance?.availableMinor)
-            )}
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Balance + {formatCurrency(balance?.creditLimitMinor)} credit limit
+          {balanceError ? (
+            <span className="text-rose-400 text-xs font-medium flex items-center gap-1.5 py-1">
+              <AlertCircle className="h-4 w-4 shrink-0" /> Unavailable
+            </span>
+          ) : isLoading ? (
+            <div className="h-8 w-28 rounded-lg bg-slate-800 animate-pulse" />
+          ) : (
+            <div className="text-2xl font-bold tracking-tight text-white font-mono">
+              {formatCurrency(balance?.availableMinor, currency)}
+            </div>
+          )}
+          <p className="mt-1.5 text-xs text-slate-400">
+            Balance + {formatCurrency(balance?.creditLimitMinor, currency)} credit limit
           </p>
         </div>
       </div>
@@ -148,22 +149,20 @@ export const KpiCards: React.FC = () => {
           </div>
         </div>
         <div className="mt-3">
-          <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-bold tracking-tight text-white font-mono">
-              {balanceError ? (
-                <span className="text-rose-400 text-sm font-sans flex items-center gap-1">
-                  <AlertCircle className="h-4 w-4" /> Unavailable
-                </span>
-              ) : isLoading ? (
-                '...'
-              ) : (
-                formatCurrency(balance?.currentMonthSpendMinor)
-              )}
+          {balanceError ? (
+            <span className="text-rose-400 text-xs font-medium flex items-center gap-1.5 py-1">
+              <AlertCircle className="h-4 w-4 shrink-0" /> Unavailable
             </span>
-            <span className={`text-xs font-mono ${limitTextColor}`}>
-              {limitUsedPercent}%
-            </span>
-          </div>
+          ) : isLoading ? (
+            <div className="h-8 w-28 rounded-lg bg-slate-800 animate-pulse" />
+          ) : (
+            <div className="flex items-baseline justify-between">
+              <span className="text-2xl font-bold tracking-tight text-white font-mono">
+                {formatCurrency(balance?.currentMonthSpendMinor, currency)}
+              </span>
+              <span className={`text-xs font-mono ${limitTextColor}`}>{limitUsedPercent}%</span>
+            </div>
+          )}
           {/* Progress Bar */}
           <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
             <div
@@ -173,38 +172,47 @@ export const KpiCards: React.FC = () => {
           </div>
           <div className="mt-1.5 flex justify-between text-[11px] text-slate-400">
             <span>{balance?.currentMonth || 'Current month'}</span>
-            <span>Limit: {formatCurrency(balance?.monthlyLimitMinor)}</span>
+            <span>Limit: {formatCurrency(balance?.monthlyLimitMinor, currency)}</span>
           </div>
         </div>
       </div>
 
-      {/* 4. Transaction Success Rate */}
+      {/* 4. Usage Volume & Ledger Health */}
       <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/90 p-5 shadow-lg backdrop-blur-sm">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Ledger Health</span>
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Usage & Health ({range.toUpperCase()})
+          </span>
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
             <Activity className="h-4 w-4" />
           </div>
         </div>
         <div className="mt-3">
-          <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold tracking-tight text-white font-mono">
-              {analyticsError ? (
-                <span className="text-rose-400 text-sm font-sans flex items-center gap-1">
-                  <AlertCircle className="h-4 w-4" /> Unavailable
-                </span>
-              ) : isLoading ? (
-                '...'
-              ) : (
-                `${successRate}%`
-              )}
+          {analyticsError ? (
+            <span className="text-rose-400 text-xs font-medium flex items-center gap-1.5 py-1">
+              <AlertCircle className="h-4 w-4 shrink-0" /> Unavailable
             </span>
-            <span className="text-xs text-slate-400">success rate</span>
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Across {totalTxCount} total transactions (30d)
+          ) : isLoading ? (
+            <div className="h-8 w-28 rounded-lg bg-slate-800 animate-pulse" />
+          ) : (
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-2xl font-bold tracking-tight text-white font-mono">
+                {totalMeteredUnits.toLocaleString()} <span className="text-xs font-normal text-slate-400">units</span>
+              </span>
+              <span className="text-xs font-mono text-cyan-400 font-semibold">
+                {successRate !== undefined ? `${successRate}% ok` : '—'}
+              </span>
+            </div>
+          )}
+          <p className="mt-1.5 text-xs text-slate-400">
+            {formatCurrency(analytics?.summary?.totalSpendMinor, currency)} across {totalTxCount} txns
           </p>
         </div>
+        {isAnalyticsFetching && !isAnalyticsLoading && (
+          <div className="absolute top-2 right-2">
+            <RefreshCw className="h-3 w-3 animate-spin text-slate-500" />
+          </div>
+        )}
       </div>
     </div>
   );

@@ -153,6 +153,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setLastEvent({ name: 'usage:updated', timestamp: new Date().toISOString() });
       queryClient.invalidateQueries({ queryKey: ['usageRecords'] });
       queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      queryClient.invalidateQueries({ queryKey: ['auditLogs'] });
     });
 
     return () => {

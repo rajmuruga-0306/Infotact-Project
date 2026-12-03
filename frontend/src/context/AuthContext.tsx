@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   authApi,
   getAccessToken,
@@ -46,6 +47,7 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [currentOrg, setCurrentOrg] = useState<OrganizationContext | null>(null);
   const [organizations, setOrganizations] = useState<OrganizationContext[]>([]);
@@ -180,24 +182,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [login]
   );
 
-  const switchOrg = useCallback(async (targetOrgId: string) => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const res = await authApi.switchOrg(targetOrgId);
-      setCurrentOrg(res.organization);
-      setAccessTokenState(res.accessToken);
+  const switchOrg = useCallback(
+    async (targetOrgId: string) => {
+      setIsLoading(true);
+      setError(null);
+      try {
+        const res = await authApi.switchOrg(targetOrgId);
+        // Clear previous tenant's cached React Query data to preserve strict tenant isolation
+        queryClient.clear();
+        setCurrentOrg(res.organization);
+        setAccessTokenState(res.accessToken);
 
-      // Refresh accessible orgs
-      const me = await authApi.getMe();
-      setOrganizations(me.organizations);
-    } catch (err: any) {
-      setError(err.message || 'Failed to switch organization');
-      throw err;
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+        // Refresh accessible orgs
+        const me = await authApi.getMe();
+        setOrganizations(me.organizations);
+      } catch (err: any) {
+        setError(err.message || 'Failed to switch organization');
+        throw err;
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [queryClient]
+  );
 
   const logout = useCallback(async () => {
     setIsLoading(true);
@@ -206,13 +213,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // Best-effort logout
     } finally {
+      queryClient.clear();
       setUser(null);
       setCurrentOrg(null);
       setOrganizations([]);
       setAccessTokenState(null);
       setIsLoading(false);
     }
-  }, []);
+  }, [queryClient]);
 
   const generateNewKeyPair = useCallback(async () => {
     const orgSlug = currentOrg?.slug || 'client';

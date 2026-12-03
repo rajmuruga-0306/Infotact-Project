@@ -6,6 +6,8 @@ import type {
   RegisterOrgResponse,
   BalanceResponse,
   Transaction,
+  LedgerEntry,
+  AuditLog,
   AnalyticsSummary,
   SpendOverTimePoint,
   ResourceUsageBreakdown,
@@ -220,33 +222,47 @@ export const authApi = {
 /* =========================================================
  * Ledger API
  * ========================================================= */
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
 export const ledgerApi = {
   async getBalance(): Promise<BalanceResponse> {
     return apiFetch<BalanceResponse>('/api/v1/ledger/balance');
   },
 
   async getTransactions(params?: {
+    page?: number;
     limit?: number;
-    skip?: number;
     status?: string;
     type?: string;
-    resource?: string;
+    startDate?: string;
+    endDate?: string;
   }): Promise<{
     transactions: Transaction[];
-    total: number;
-    limit: number;
-    skip: number;
+    pagination: PaginationMeta;
   }> {
     const query = new URLSearchParams();
+    if (params?.page) query.set('page', String(params.page));
     if (params?.limit) query.set('limit', String(params.limit));
-    if (params?.skip) query.set('skip', String(params.skip));
     if (params?.status) query.set('status', params.status);
     if (params?.type) query.set('type', params.type);
-    if (params?.resource) query.set('resource', params.resource);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
 
     const queryString = query.toString();
     const path = `/api/v1/ledger/transactions${queryString ? `?${queryString}` : ''}`;
     return apiFetch(path);
+  },
+
+  async getTransactionById(id: string): Promise<{
+    transaction: Transaction;
+    entries: LedgerEntry[];
+  }> {
+    return apiFetch(`/api/v1/ledger/transactions/${id}`);
   },
 
   async createTransaction(
@@ -267,7 +283,6 @@ export const ledgerApi = {
  * Usage & Analytics API
  * ========================================================= */
 export interface AnalyticsData {
-  range: '7d' | '30d' | '12m';
   summary: AnalyticsSummary;
   spendOverTime: SpendOverTimePoint[];
   resourceBreakdown: ResourceUsageBreakdown[];
@@ -282,19 +297,21 @@ export const usageApi = {
   async getUsageRecords(params?: {
     resource?: string;
     billed?: boolean;
+    page?: number;
     limit?: number;
-    skip?: number;
+    startDate?: string;
+    endDate?: string;
   }): Promise<{
     records: UsageRecord[];
-    total: number;
-    limit: number;
-    skip: number;
+    pagination: PaginationMeta;
   }> {
     const query = new URLSearchParams();
     if (params?.resource) query.set('resource', params.resource);
     if (params?.billed !== undefined) query.set('billed', String(params.billed));
+    if (params?.page) query.set('page', String(params.page));
     if (params?.limit) query.set('limit', String(params.limit));
-    if (params?.skip) query.set('skip', String(params.skip));
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
 
     const queryString = query.toString();
     const path = `/api/v1/usage/records${queryString ? `?${queryString}` : ''}`;
@@ -305,22 +322,32 @@ export const usageApi = {
     return apiFetch<{ plans: ResourcePricingPlan[] }>('/api/v1/usage/pricing-plans');
   },
 
+  async getAuditLogs(params?: {
+    page?: number;
+    limit?: number;
+    action?: string;
+    outcome?: 'SUCCESS' | 'FAILURE' | 'BLOCKED';
+  }): Promise<{
+    logs: AuditLog[];
+    pagination: PaginationMeta;
+  }> {
+    const query = new URLSearchParams();
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    if (params?.action) query.set('action', params.action);
+    if (params?.outcome) query.set('outcome', params.outcome);
+
+    const queryString = query.toString();
+    const path = `/api/v1/usage/audit-logs${queryString ? `?${queryString}` : ''}`;
+    return apiFetch(path);
+  },
+
   async recordUsage(
     input: RecordUsageInput,
     idempotencyKey?: string
   ): Promise<{
-    record: UsageRecord;
-    settled: boolean;
-    transaction?: Transaction;
-    tierCalculation: {
-      totalCostMinor: number | string;
-      breakdown: Array<{
-        tierIndex: number;
-        unitsInTier: number;
-        unitPriceMinor: number | string;
-        tierCostMinor: number | string;
-      }>;
-    };
+    usageRecord: UsageRecord;
+    transaction: Transaction | null;
   }> {
     const payload = {
       ...input,
@@ -332,15 +359,20 @@ export const usageApi = {
     });
   },
 
-  async aggregateAndSettle(resource?: string): Promise<{
+  async aggregateAndSettle(
+    resource?: string,
+    idempotencyKey: string = window.crypto.randomUUID()
+  ): Promise<{
     settledCount: number;
-    totalAmountMinor: number;
-    transactionId?: string;
-    details: Array<{ resource: string; unbilledUnits: number; settledCostMinor: number }>;
+    totalAmountMinor: number | string;
+    transaction: Transaction | null;
   }> {
     return apiFetch('/api/v1/usage/aggregate-and-settle', {
       method: 'POST',
-      body: { resource },
+      body: {
+        ...(resource ? { resource } : {}),
+        idempotencyKey,
+      },
     });
   },
 };
