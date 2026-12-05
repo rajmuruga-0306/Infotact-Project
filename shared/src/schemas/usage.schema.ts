@@ -2,8 +2,12 @@ import { z } from 'zod';
 
 export const recordUsageSchema = z
   .object({
-    resource: z.string().min(1, 'Resource identifier is required').max(100),
-    units: z.number().positive('Units must be positive'),
+    resource: z.string().trim().min(1, 'Resource identifier is required').max(100),
+    units: z
+      .number()
+      .finite('Units must be a finite number')
+      .positive('Units must be positive')
+      .max(1_000_000_000, 'Units exceed maximum single-event limit'),
     costMinor: z
       .union([
         z.number().int().nonnegative('Cost must be non-negative integer in minor units'),

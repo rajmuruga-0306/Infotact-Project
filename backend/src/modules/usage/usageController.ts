@@ -315,6 +315,28 @@ export class UsageController {
       return;
     }
 
+    if (message.startsWith('LOCK_SERVICE_UNAVAILABLE')) {
+      res.status(503).json({
+        error: {
+          code: 'LOCK_SERVICE_UNAVAILABLE',
+          message: 'Distributed lock service unavailable; metering operation aborted safely',
+          requestId,
+        },
+      });
+      return;
+    }
+
+    if (message.startsWith('LOCK_LOST')) {
+      res.status(500).json({
+        error: {
+          code: 'LOCK_LOST',
+          message: 'Distributed lock ownership was lost during processing',
+          requestId,
+        },
+      });
+      return;
+    }
+
     if (message.startsWith('IDEMPOTENCY_PAYLOAD_MISMATCH')) {
       res.status(409).json({
         error: {

@@ -790,5 +790,85 @@ describe('Double-Entry Ledger Engine & ACID Transactions Integration Tests (Phas
       expect(res.body.pagination.page).toBe(1);
       expect(res.body.pagination.limit).toBe(5);
     });
+
+    it('rejects string zero amountMinor ("0") with 400 VALIDATION_ERROR without creating ledger entries', async () => {
+      const path = '/api/v1/ledger/transactions';
+      const body = {
+        type: 'charge',
+        amountMinor: '0',
+        currency: 'USD',
+        resource: 'zero_string_validation',
+      };
+      const res = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAccessToken}`)
+        .set('Idempotency-Key', 'idem_zero_string_010')
+        .set(signRequest('POST', path, body))
+        .send(body);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+      const txn = await tenantModels.Transaction.findOne({ idempotencyKey: 'idem_zero_string_010' });
+      expect(txn).toBeNull();
+    });
+
+    it('preserves strict double-entry delta and zero-sum LedgerEntry invariant across charge and refund', async () => {
+      const [primaryBefore, clearingBefore, entriesBefore] = await Promise.all([
+        tenantModels.Account.findOne({ accountRef: 'PRIMARY' }),
+        tenantModels.Account.findOne({ accountRef: VIRTUAL_CLEARING_ACCOUNT }),
+        tenantModels.LedgerEntry.find(),
+      ]);
+
+      const path = '/api/v1/ledger/transactions';
+      const chargeBody = {
+        type: 'charge',
+        amountMinor: 1200,
+        currency: 'USD',
+        resource: 'double_entry_check',
+      };
+      const chargeRes = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAccessToken}`)
+        .set('Idempotency-Key', 'idem_invariant_charge_011')
+        .set(signRequest('POST', path, chargeBody))
+        .send(chargeBody);
+      expect(chargeRes.status).toBe(201);
+
+      const refundBody = {
+        type: 'refund',
+        amountMinor: 400,
+        currency: 'USD',
+        resource: 'double_entry_check',
+        originalTransactionId: chargeRes.body._id,
+      };
+      const refundRes = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAccessToken}`)
+        .set('Idempotency-Key', 'idem_invariant_refund_012')
+        .set(signRequest('POST', path, refundBody))
+        .send(refundBody);
+      expect(refundRes.status).toBe(201);
+
+      const [primaryAfter, clearingAfter, entriesAfter] = await Promise.all([
+        tenantModels.Account.findOne({ accountRef: 'PRIMARY' }),
+        tenantModels.Account.findOne({ accountRef: VIRTUAL_CLEARING_ACCOUNT }),
+        tenantModels.LedgerEntry.find(),
+      ]);
+
+      const primaryDelta = primaryAfter!.balanceMinor - primaryBefore!.balanceMinor;
+      const clearingDelta = clearingAfter!.balanceMinor - clearingBefore!.balanceMinor;
+      expect(primaryDelta).toBe(-800n);
+      expect(clearingDelta).toBe(800n);
+      expect(primaryDelta + clearingDelta).toBe(0n);
+      expect(entriesAfter.length).toBe(entriesBefore.length + 4);
+
+      let totalDebits = 0n;
+      let totalCredits = 0n;
+      for (const entry of entriesAfter) {
+        if (entry.direction === 'DEBIT') totalDebits += entry.amountMinor;
+        if (entry.direction === 'CREDIT') totalCredits += entry.amountMinor;
+      }
+      expect(totalDebits).toBe(totalCredits);
+    });
   });
 });

@@ -38,14 +38,23 @@ export async function acquireDistributedLock(
   ttlMs: number = 15000,
   client: Redis = getRedisClient()
 ): Promise<LockAcquisitionResult> {
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+    throw new Error('INVALID_LOCK_TTL: Lock TTL must be a positive finite number in milliseconds');
+  }
+
   const token = randomUUID();
-  const result = await client.set(key, token, 'PX', ttlMs, 'NX');
+  let result: string | null;
+  try {
+    result = await client.set(key, token, 'PX', Math.floor(ttlMs), 'NX');
+  } catch {
+    throw new Error(`LOCK_SERVICE_UNAVAILABLE: Failed to acquire distributed lock for key '${key}'`);
+  }
 
   return {
     acquired: result === 'OK',
     token,
     key,
-    ttlMs,
+    ttlMs: Math.floor(ttlMs),
   };
 }
 

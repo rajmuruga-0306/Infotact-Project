@@ -1211,5 +1211,127 @@ describe('Usage Metering, Aggregation & Tiered Billing Integration Tests (Phase 
 
       saveSpy.mockRestore();
     });
+
+    it('rejects invalid usage units (non-positive or above upper bound) with 400 VALIDATION_ERROR', async () => {
+      const path = '/api/v1/usage/record';
+      for (const badUnits of [0, -15, 2_000_000_000]) {
+        const body = { resource: 'compute_minutes', units: badUnits, settleImmediately: true };
+        const res = await request(app)
+          .post(path)
+          .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+          .set(signRequestAlpha('POST', path, body))
+          .send(body);
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+      }
+    });
+
+    it('rejects idempotency key reuse when settleImmediately or explicit costMinor differs (409)', async () => {
+      const path = '/api/v1/usage/record';
+      const bodyBuffered = {
+        resource: 'compute_minutes',
+        units: 12,
+        idempotencyKey: 'meter_settle_flag_mismatch_013',
+        settleImmediately: false,
+      };
+      const res1 = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', path, bodyBuffered))
+        .send(bodyBuffered);
+      expect(res1.status).toBe(201);
+      expect(res1.body.usageRecord.billed).toBe(false);
+
+      // Replay same key with settleImmediately: true
+      const bodyImmediate = { ...bodyBuffered, settleImmediately: true };
+      const resMismatch = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', path, bodyImmediate))
+        .send(bodyImmediate);
+      expect(resMismatch.status).toBe(409);
+      expect(resMismatch.body.error.code).toBe('IDEMPOTENCY_PAYLOAD_MISMATCH');
+
+      // Replay with explicit altered costMinor
+      const bodyCostConflict = { ...bodyBuffered, costMinor: 9999 };
+      const resCostMismatch = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', path, bodyCostConflict))
+        .send(bodyCostConflict);
+      expect(resCostMismatch.status).toBe(409);
+      expect(resCostMismatch.body.error.code).toBe('IDEMPOTENCY_PAYLOAD_MISMATCH');
+    });
+
+    it('marks zero-cost buffered usage records as billed during aggregate settlement', async () => {
+      await usageService.recordUsage({
+        input: {
+          resource: 'compute_minutes',
+          units: 5,
+          costMinor: 0,
+          idempotencyKey: 'meter_zero_cost_buf_014',
+          settleImmediately: false,
+        },
+        actorId: tenantAlphaUserId,
+        orgId: tenantAlphaOrgId,
+        signatureKeyId: 'key_alpha_1',
+        models: tenantModels,
+        requestId: 'req_zero_cost',
+        clientIp: '127.0.0.1',
+        redisClient,
+      });
+
+      const settleRes = await usageService.aggregateAndSettle({
+        input: { resource: 'compute_minutes' },
+        actorId: tenantAlphaUserId,
+        orgId: tenantAlphaOrgId,
+        signatureKeyId: 'key_alpha_1',
+        models: tenantModels,
+        requestId: 'req_zero_cost_settle',
+        clientIp: '127.0.0.1',
+        redisClient,
+      });
+      expect(settleRes.settledCount).toBeGreaterThanOrEqual(1);
+
+      const zeroRec = await tenantModels.UsageRecord.findOne({ idempotencyKey: 'meter_zero_cost_buf_014' });
+      expect(zeroRec!.billed).toBe(true);
+    });
+
+    it('aborts billing safely with LOCK_SERVICE_UNAVAILABLE when Redis lock service fails', async () => {
+      const brokenRedis = new Redis({
+        host: '127.0.0.1',
+        port: 1,
+        maxRetriesPerRequest: 0,
+        retryStrategy: () => null,
+        connectTimeout: 200,
+        lazyConnect: true,
+      });
+      brokenRedis.on('error', () => {});
+
+      const primaryBefore = (await tenantModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor;
+      const usageCountBefore = await tenantModels.UsageRecord.countDocuments();
+
+      await expect(
+        usageService.recordUsage({
+          input: {
+            resource: 'compute_minutes',
+            units: 10,
+            idempotencyKey: 'meter_broken_redis_lock_015',
+            settleImmediately: true,
+          },
+          actorId: tenantAlphaUserId,
+          orgId: tenantAlphaOrgId,
+          signatureKeyId: 'key_alpha_1',
+          models: tenantModels,
+          requestId: 'req_broken_redis',
+          clientIp: '127.0.0.1',
+          redisClient: brokenRedis,
+        })
+      ).rejects.toThrow('LOCK_SERVICE_UNAVAILABLE');
+
+      expect((await tenantModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor).toBe(primaryBefore);
+      expect(await tenantModels.UsageRecord.countDocuments()).toBe(usageCountBefore);
+      brokenRedis.disconnect();
+    });
   });
 });

@@ -86,21 +86,38 @@ export class UsageService {
     return agg[0]?.totalUnits || 0;
   }
 
+  private assertIdempotencyPayloadMatch(
+    existing: IUsageRecord,
+    input: RecordUsageInput,
+    shouldSettle: boolean
+  ): void {
+    const costMatches =
+      input.costMinor === undefined || existing.costMinor === toBigIntMinor(input.costMinor);
+
+    if (
+      existing.resource !== input.resource ||
+      existing.units !== input.units ||
+      existing.billed !== shouldSettle ||
+      !costMatches
+    ) {
+      throw new Error(
+        `IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key '${input.idempotencyKey}' was previously used with different parameters (existing resource: ${existing.resource}, units: ${existing.units}, billed: ${existing.billed}; incoming resource: ${input.resource}, units: ${input.units}, settleImmediately: ${shouldSettle})`
+      );
+    }
+  }
+
   /**
    * Records a single usage event with graduated tiered pricing and optional immediate ledger settlement.
    */
   async recordUsage(params: RecordUsageParams): Promise<{ usageRecord: IUsageRecord; transaction: ITransaction | null }> {
     const { input, actorId, orgId, signatureKeyId, models, requestId, clientIp, redisClient = getRedisClient(), simulateFailureHeader } = params;
+    const shouldSettle = input.settleImmediately !== false;
 
     // 1. Pre-lock Idempotency Check with Payload Immutability Validation
     if (input.idempotencyKey) {
       const existing = await models.UsageRecord.findOne({ idempotencyKey: input.idempotencyKey });
       if (existing) {
-        if (existing.resource !== input.resource || existing.units !== input.units) {
-          throw new Error(
-            `IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key '${input.idempotencyKey}' was previously used with different parameters (existing resource: ${existing.resource}, units: ${existing.units}; incoming resource: ${input.resource}, units: ${input.units})`
-          );
-        }
+        this.assertIdempotencyPayloadMatch(existing, input, shouldSettle);
         let existingTxn: ITransaction | null = null;
         if (existing.transactionId) {
           existingTxn = await models.Transaction.findById(existing.transactionId);
@@ -118,11 +135,7 @@ export class UsageService {
       if (input.idempotencyKey) {
         const postContest = await models.UsageRecord.findOne({ idempotencyKey: input.idempotencyKey });
         if (postContest) {
-          if (postContest.resource !== input.resource || postContest.units !== input.units) {
-            throw new Error(
-              `IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key '${input.idempotencyKey}' was previously used with different parameters`
-            );
-          }
+          this.assertIdempotencyPayloadMatch(postContest, input, shouldSettle);
           let postContestTxn: ITransaction | null = null;
           if (postContest.transactionId) {
             postContestTxn = await models.Transaction.findById(postContest.transactionId);
@@ -143,11 +156,7 @@ export class UsageService {
       if (input.idempotencyKey) {
         const existingUnderLock = await models.UsageRecord.findOne({ idempotencyKey: input.idempotencyKey });
         if (existingUnderLock) {
-          if (existingUnderLock.resource !== input.resource || existingUnderLock.units !== input.units) {
-            throw new Error(
-              `IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key '${input.idempotencyKey}' was previously used with different parameters`
-            );
-          }
+          this.assertIdempotencyPayloadMatch(existingUnderLock, input, shouldSettle);
           let existingTxn: ITransaction | null = null;
           if (existingUnderLock.transactionId) {
             existingTxn = await models.Transaction.findById(existingUnderLock.transactionId);
@@ -172,7 +181,6 @@ export class UsageService {
       }
 
       let postedTxn: ITransaction | null = null;
-      const shouldSettle = input.settleImmediately !== false;
 
       // 5. Immediate Settlement via Double-Entry Ledger Engine
       if (shouldSettle && costMinor > 0n) {
@@ -466,6 +474,13 @@ export class UsageService {
         await models.UsageRecord.updateMany(
           { _id: { $in: unbilledIds } },
           { $set: { billed: true, transactionId: postedTxn._id } }
+        );
+      } else {
+        // Mark zero-cost buffered records as billed so they are not re-aggregated repeatedly
+        const unbilledIds = unbilledRecords.map((r) => r._id);
+        await models.UsageRecord.updateMany(
+          { _id: { $in: unbilledIds } },
+          { $set: { billed: true } }
         );
       }
 

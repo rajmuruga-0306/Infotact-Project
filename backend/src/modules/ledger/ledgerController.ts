@@ -101,6 +101,9 @@ export class LedgerController {
       } else if (message.includes('ORIGINAL_TRANSACTION_NOT_FOUND')) {
         statusCode = 404;
         errorCode = 'ORIGINAL_TRANSACTION_NOT_FOUND';
+      } else if (message.includes('LOCK_SERVICE_UNAVAILABLE')) {
+        statusCode = 503;
+        errorCode = 'LOCK_SERVICE_UNAVAILABLE';
       } else if (message.includes('LOCK_LOST')) {
         statusCode = 500;
         errorCode = 'LOCK_LOST';

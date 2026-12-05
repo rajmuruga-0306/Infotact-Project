@@ -5,10 +5,13 @@ export const createTransactionSchema = z
     type: z.enum(['charge', 'refund']),
     amountMinor: z.union([
       z.number().int('Amount must be an integer in minor units').positive('Amount must be greater than zero'),
-      z.string().regex(/^\d+$/, 'Amount string must be positive numeric digits'),
+      z
+        .string()
+        .regex(/^\d+$/, 'Amount string must be positive numeric digits')
+        .refine((val) => BigInt(val) > 0n, 'Amount must be greater than zero'),
     ]),
-    currency: z.string().length(3, 'Currency must be a 3-letter ISO code').toUpperCase(),
-    resource: z.string().min(1, 'Resource identifier is required').max(100),
+    currency: z.string().trim().length(3, 'Currency must be a 3-letter ISO code').toUpperCase(),
+    resource: z.string().trim().min(1, 'Resource identifier is required').max(100),
     originalTransactionId: z.string().optional(),
   })
   .strict()
