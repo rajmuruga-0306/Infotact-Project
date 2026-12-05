@@ -127,18 +127,26 @@ describe('Full End-to-End Application Workflow Integration Tests', () => {
     });
   }
 
-  it('reports healthy liveness (/health) and readiness (/ready) when MongoDB and Redis are connected', async () => {
+  it('reports healthy liveness (/health) and readiness (/ready) when MongoDB and Redis are connected without exposing secrets', async () => {
     const healthRes = await request(app).get('/health');
     expect(healthRes.status).toBe(200);
     expect(healthRes.body.status).toBe('ok');
+    expect(healthRes.body.service).toBe('ledgerguard-api');
+    expect(typeof healthRes.body.uptimeSeconds).toBe('number');
 
     const readyRes = await request(app).get('/ready');
     expect(readyRes.status).toBe(200);
     expect(readyRes.body.status).toBe('ready');
-    expect(readyRes.body.checks).toEqual({
-      mongodb: 'ok',
-      redis: 'ok',
-    });
+    expect(readyRes.body.checks.mongodb).toBe('ok');
+    expect(readyRes.body.checks.redis).toBe('ok');
+    expect(typeof readyRes.body.checks.latenciesMs.mongodb).toBe('number');
+    expect(typeof readyRes.body.checks.latenciesMs.redis).toBe('number');
+    expect(readyRes.body.tenantPool).toBeDefined();
+
+    const serialized = JSON.stringify({ health: healthRes.body, ready: readyRes.body });
+    expect(serialized).not.toMatch(/mongodb(\+srv)?:\/\//i);
+    expect(serialized).not.toMatch(/rediss?:\/\//i);
+    expect(serialized).not.toContain('PRIVATE KEY');
   });
 
   it('registers two organizations, logs in, validates /auth/me, and protects unauthenticated routes', async () => {

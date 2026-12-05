@@ -1,13 +1,22 @@
 import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
-import { Shield, Key, Radio, Building2, LogOut, ChevronDown, Check, UserCircle } from 'lucide-react';
+import { systemApi } from '../api/apiClient';
+import { Shield, Key, Radio, Building2, LogOut, ChevronDown, Check, UserCircle, Server } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
   const { user, currentOrg, organizations, switchOrg, logout, keyPair } = useAuth();
-  const { isConnected } = useSocket();
+  const { isConnected, connectionError } = useSocket();
   const [orgDropdownOpen, setOrgDropdownOpen] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
+
+  const { data: readiness } = useQuery({
+    queryKey: ['systemReadiness'],
+    queryFn: systemApi.getReadiness,
+    refetchInterval: 30000,
+    retry: false,
+  });
 
   const handleSwitch = async (orgId: string) => {
     if (orgId === currentOrg?.id) {
@@ -45,9 +54,33 @@ export const Navbar: React.FC = () => {
         </div>
 
         {/* Center / Status Pills */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3">
+          {/* System Readiness Indicator */}
+          {readiness && (
+            <div
+              title={`API: ${readiness.status.toUpperCase()} | MongoDB: ${readiness.checks.mongodb} | Redis: ${readiness.checks.redis}`}
+              className={`hidden sm:flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-mono border ${
+                readiness.status === 'ready'
+                  ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-400'
+                  : readiness.status === 'degraded'
+                  ? 'bg-amber-950/40 border-amber-500/40 text-amber-300'
+                  : 'bg-rose-950/40 border-rose-500/40 text-rose-400'
+              }`}
+            >
+              <Server className="h-3 w-3" />
+              <span>
+                {readiness.status === 'ready'
+                  ? 'API READY'
+                  : readiness.status === 'degraded'
+                  ? 'DEGRADED'
+                  : 'API OFFLINE'}
+              </span>
+            </div>
+          )}
+
           {/* WebSocket Status Indicator */}
           <div
+            title={connectionError ? `WebSocket error: ${connectionError}` : isConnected ? 'Real-time Socket.IO active' : 'WebSocket disconnected'}
             className={`flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium transition-colors border ${
               isConnected
                 ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-400'

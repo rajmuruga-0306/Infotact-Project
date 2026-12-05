@@ -8,8 +8,9 @@ import { authRoutes } from './modules/auth/index.js';
 import { ledgerRouter } from './modules/ledger/index.js';
 import { usageRouter } from './modules/usage/index.js';
 import { sanitizeErrorMessage } from './utils/sanitizeError.js';
-import { checkControlDbHealth } from './models/control/db.js';
-import { checkRedisHealth } from './redis/client.js';
+import { getControlDbHealthStatus } from './models/control/db.js';
+import { getRedisHealthStatus } from './redis/client.js';
+import { tenantConnectionManager } from './tenancy/tenantConnectionManager.js';
 
 // Extend Express Request type to include rawBody and requestId
 declare global {
@@ -90,21 +91,34 @@ app.use('/api/v1/usage', usageRouter);
 app.get('/health', (_req: Request, res: Response) => {
   res.status(200).json({
     status: 'ok',
+    service: 'ledgerguard-api',
+    environment: env.NODE_ENV,
+    uptimeSeconds: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
-    uptime: process.uptime(),
   });
 });
 
-// Readiness probe verifying Control MongoDB and Redis connectivity
+// Readiness probe verifying Control MongoDB and Redis connectivity without exposing secrets
 app.get('/ready', async (_req: Request, res: Response) => {
-  const [mongodbReady, redisReady] = await Promise.all([checkControlDbHealth(), checkRedisHealth()]);
-  const allReady = mongodbReady && redisReady;
+  const [mongodb, redis] = await Promise.all([getControlDbHealthStatus(), getRedisHealthStatus()]);
+  const poolStats = tenantConnectionManager.getPoolStats();
+  const allReady = mongodb.status === 'ok' && redis.status === 'ok';
 
   res.status(allReady ? 200 : 503).json({
     status: allReady ? 'ready' : 'degraded',
+    service: 'ledgerguard-api',
     checks: {
-      mongodb: mongodbReady ? 'ok' : 'unavailable',
-      redis: redisReady ? 'ok' : 'unavailable',
+      mongodb: mongodb.status,
+      redis: redis.status,
+      latenciesMs: {
+        mongodb: mongodb.latencyMs,
+        redis: redis.latencyMs,
+      },
+    },
+    tenantPool: {
+      activeConnections: poolStats.size,
+      maxConnections: poolStats.maxConnections,
+      busyConnections: poolStats.busyConnections,
     },
     timestamp: new Date().toISOString(),
   });

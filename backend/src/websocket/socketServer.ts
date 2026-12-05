@@ -110,6 +110,11 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
         return next(new Error('SERVICE_UNAVAILABLE: Authentication verification unavailable'));
       }
 
+      // Verify required tenant and user claims exist
+      if (!decoded.orgId || !decoded.userId) {
+        return next(new Error('UNAUTHORIZED: Token missing required organization or user claims'));
+      }
+
       // Attach user context to socket
       socket.data.user = {
         userId: decoded.userId,
@@ -130,15 +135,19 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
     const orgId = socket.data.user.orgId;
     const userId = socket.data.user.userId;
 
-    // Join tenant private room
+    // Join tenant-isolated private room and user room
     const tenantRoom = `tenant:${orgId}`;
+    const userRoom = `user:${userId}`;
     socket.join(tenantRoom);
-
-    // Join user room
-    socket.join(`user:${userId}`);
+    socket.join(userRoom);
 
     socket.on('ping', () => {
       socket.emit('ping' as any);
+    });
+
+    socket.on('disconnect', () => {
+      socket.leave(tenantRoom);
+      socket.leave(userRoom);
     });
   });
 

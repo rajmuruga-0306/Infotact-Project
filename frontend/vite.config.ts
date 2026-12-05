@@ -17,6 +17,14 @@ export default defineConfig({
         ws: true,
         changeOrigin: true,
       },
+      '/health': {
+        target: 'http://localhost:7860',
+        changeOrigin: true,
+      },
+      '/ready': {
+        target: 'http://localhost:7860',
+        changeOrigin: true,
+      },
     },
   },
   build: {

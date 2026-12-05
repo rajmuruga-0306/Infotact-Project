@@ -75,18 +75,35 @@ export async function connectControlDb(): Promise<Connection> {
 }
 
 /**
+ * Returns Control DB readiness status and round-trip ping latency (bounded by timeoutMs),
+ * without exposing connection URIs or credentials.
+ */
+export async function getControlDbHealthStatus(
+  timeoutMs: number = 2000
+): Promise<{ status: 'ok' | 'unavailable'; latencyMs: number | null }> {
+  const start = Date.now();
+  try {
+    if (!controlConn || controlConn.readyState !== 1 || !controlConn.db) {
+      return { status: 'unavailable', latencyMs: null };
+    }
+
+    await Promise.race([
+      controlConn.db.admin().ping(),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('DB_PING_TIMEOUT')), timeoutMs)),
+    ]);
+
+    return { status: 'ok', latencyMs: Date.now() - start };
+  } catch {
+    return { status: 'unavailable', latencyMs: null };
+  }
+}
+
+/**
  * Checks whether the control database connection is ready and responsive.
  */
 export async function checkControlDbHealth(): Promise<boolean> {
-  try {
-    if (!controlConn || controlConn.readyState !== 1) {
-      return false;
-    }
-    await controlConn.db?.admin().ping();
-    return true;
-  } catch {
-    return false;
-  }
+  const health = await getControlDbHealthStatus();
+  return health.status === 'ok';
 }
 
 /**

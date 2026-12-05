@@ -182,8 +182,8 @@ This prints the public key (for `POST /api/v1/auth/register-org`) and writes `te
 
 | Method | Path | Auth | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/health` | Public | Liveness check (`200 OK` with uptime and timestamp). |
-| `GET` | `/ready` | Public | Readiness check verifying Control MongoDB ping and Redis `PING` (`200` ready / `503` degraded). |
+| `GET` | `/health` | Public | Liveness probe returning `service`, `environment`, `uptimeSeconds`, and `timestamp`. |
+| `GET` | `/ready` | Public | Readiness probe verifying Control MongoDB ping and Redis `PING` (with bounded 2s timeout, round-trip latency, and `tenantPool` utilization, without exposing credentials; `200 ready` / `503 degraded`). |
 
 ### Authentication (`/api/v1/auth`)
 

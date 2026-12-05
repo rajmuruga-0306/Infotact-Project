@@ -221,15 +221,33 @@ export async function isFamilyRevoked(
 }
 
 /**
+ * Returns Redis readiness status and PING latency (bounded by timeoutMs),
+ * without exposing connection URLs or passwords.
+ */
+export async function getRedisHealthStatus(
+  client: Redis = getRedisClient(),
+  timeoutMs: number = 2000
+): Promise<{ status: 'ok' | 'unavailable'; latencyMs: number | null }> {
+  const start = Date.now();
+  try {
+    const res = await Promise.race([
+      client.ping(),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('REDIS_PING_TIMEOUT')), timeoutMs)),
+    ]);
+    return res === 'PONG'
+      ? { status: 'ok', latencyMs: Date.now() - start }
+      : { status: 'unavailable', latencyMs: null };
+  } catch {
+    return { status: 'unavailable', latencyMs: null };
+  }
+}
+
+/**
  * Verifies Redis connectivity via PING with bounded timeout.
  */
 export async function checkRedisHealth(client: Redis = getRedisClient()): Promise<boolean> {
-  try {
-    const res = await client.ping();
-    return res === 'PONG';
-  } catch {
-    return false;
-  }
+  const health = await getRedisHealthStatus(client);
+  return health.status === 'ok';
 }
 
 /**

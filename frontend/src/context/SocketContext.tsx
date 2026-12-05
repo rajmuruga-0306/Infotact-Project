@@ -24,6 +24,8 @@ export interface DashboardAlert {
 
 interface SocketContextType {
   isConnected: boolean;
+  connectionStatus: 'connected' | 'connecting' | 'disconnected' | 'error';
+  connectionError: string | null;
   alerts: DashboardAlert[];
   dismissAlert: (id: string) => void;
   clearAlerts: () => void;
@@ -36,6 +38,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const { accessToken, currentOrg } = useAuth();
   const queryClient = useQueryClient();
   const [isConnected, setIsConnected] = useState<boolean>(false);
+  const [connectionStatus, setConnectionStatus] = useState<'connected' | 'connecting' | 'disconnected' | 'error'>('disconnected');
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<DashboardAlert[]>([]);
   const [lastEvent, setLastEvent] = useState<{ name: string; timestamp: string } | null>(null);
   const socketRef = useRef<Socket<ServerToClientEvents, ClientToServerEvents> | null>(null);
@@ -51,12 +55,18 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (!accessToken || !currentOrg) {
       if (socketRef.current) {
+        socketRef.current.removeAllListeners();
         socketRef.current.disconnect();
         socketRef.current = null;
       }
       setIsConnected(false);
+      setConnectionStatus('disconnected');
+      setConnectionError(null);
       return;
     }
+
+    setConnectionStatus('connecting');
+    setConnectionError(null);
 
     // Connect to WebSocket server using current JWT token and configured production URL (if any)
     const socketTarget = import.meta.env.VITE_SOCKET_URL?.trim() || '/';
@@ -72,10 +82,19 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     socket.on('connect', () => {
       setIsConnected(true);
+      setConnectionStatus('connected');
+      setConnectionError(null);
     });
 
     socket.on('disconnect', () => {
       setIsConnected(false);
+      setConnectionStatus('disconnected');
+    });
+
+    socket.on('connect_error', (err) => {
+      setIsConnected(false);
+      setConnectionStatus('error');
+      setConnectionError(err?.message || 'Real-time channel unavailable');
     });
 
     // 1. Transaction posted / succeeded
@@ -157,7 +176,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
 
     return () => {
+      socket.removeAllListeners();
       socket.disconnect();
+      socketRef.current = null;
     };
   }, [accessToken, currentOrg, queryClient]);
 
@@ -165,6 +186,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     <SocketContext.Provider
       value={{
         isConnected,
+        connectionStatus,
+        connectionError,
         alerts,
         dismissAlert,
         clearAlerts,

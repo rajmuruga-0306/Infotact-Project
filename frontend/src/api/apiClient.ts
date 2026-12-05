@@ -1,4 +1,5 @@
 import { getStoredKeyPair, signClientRequest } from '../utils/crypto';
+import { normalizeReadinessPayload, SystemReadiness } from '../utils/health';
 import type {
   LoginInput,
   LoginResponse,
@@ -166,13 +167,22 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     }
   }
 
-  const response = await fetch(resolveApiUrl(path), {
-    ...options,
-    method,
-    headers,
-    body: requestBody,
-    credentials: 'include', // Sends HttpOnly refreshToken cookie
-  });
+  let response: Response;
+  try {
+    response = await fetch(resolveApiUrl(path), {
+      ...options,
+      method,
+      headers,
+      body: requestBody,
+      credentials: 'include', // Sends HttpOnly refreshToken cookie
+    });
+  } catch {
+    throw new ApiError(
+      'NETWORK_UNREACHABLE',
+      'Unable to reach the LedgerGuard backend API. Verify the server is running and accessible.',
+      0
+    );
+  }
 
   // Transparent single-flight token refresh on 401 for authenticated routes
   if (
@@ -439,5 +449,29 @@ export const usageApi = {
         idempotencyKey,
       },
     });
+  },
+};
+
+/* =========================================================
+ * System Health & Readiness API
+ * ========================================================= */
+export const systemApi = {
+  async getReadiness(): Promise<SystemReadiness> {
+    try {
+      const response = await fetch(resolveApiUrl('/ready'), {
+        method: 'GET',
+        credentials: 'omit',
+      });
+      const json = await response.json();
+      return normalizeReadinessPayload(json, response.ok);
+    } catch {
+      return {
+        status: 'unreachable',
+        service: 'ledgerguard-api',
+        checks: { mongodb: 'unavailable', redis: 'unavailable' },
+        timestamp: new Date().toISOString(),
+        errorMessage: 'Backend API server is unreachable',
+      };
+    }
   },
 };

@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { useQueryClient, useIsFetching } from '@tanstack/react-query';
+import { useQuery, useQueryClient, useIsFetching } from '@tanstack/react-query';
 import { useAuth } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
+import { systemApi } from './api/apiClient';
 import { Navbar } from './components/Navbar';
 import { AlertsBanner } from './components/AlertsBanner';
 import { KpiCards } from './components/KpiCards';
@@ -12,13 +13,21 @@ import { LiveLedgerFeed } from './components/LiveLedgerFeed';
 import { UsageMeterForm } from './components/UsageMeterForm';
 import { AuthForms } from './components/AuthForms';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Shield, Lock, RefreshCw, Building2 } from 'lucide-react';
+import { Shield, Lock, RefreshCw, Building2, AlertTriangle } from 'lucide-react';
 
 export default function App() {
   const { user, accessToken, currentOrg, isLoading } = useAuth();
   const queryClient = useQueryClient();
   const isFetchingAny = useIsFetching() > 0;
   const [range, setRange] = useState<AnalyticsTimeRange>('30d');
+
+  const { data: readiness, refetch: refetchReadiness } = useQuery({
+    queryKey: ['systemReadiness'],
+    queryFn: systemApi.getReadiness,
+    enabled: Boolean(user && accessToken && currentOrg),
+    refetchInterval: 30000,
+    retry: false,
+  });
 
   if (isLoading) {
     return (
@@ -88,6 +97,30 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {/* Backend Service Connectivity & Readiness Warning */}
+          {readiness && readiness.status !== 'ready' && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-xs text-amber-200">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                <span>
+                  {readiness.status === 'unreachable'
+                    ? 'Backend API is currently unreachable. Real-time billing updates may be delayed.'
+                    : `System degraded — MongoDB: ${readiness.checks.mongodb}, Redis: ${readiness.checks.redis}.`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  refetchReadiness();
+                  handleRefreshAll();
+                }}
+                className="self-start sm:self-auto rounded-lg border border-amber-500/40 bg-amber-900/40 px-3 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-900/70 transition-colors"
+              >
+                Recheck Health
+              </button>
+            </div>
+          )}
 
           {/* Real-time Alerts Banner */}
           <AlertsBanner />
