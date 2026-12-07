@@ -387,8 +387,10 @@ describe('Gateway Security & Authentication Tests (Phase 2 Gate)', () => {
       const r3 = await request(app).get('/test/ratelimited');
       expect(r3.status).toBe(200);
 
-      // 4th request must be rate-limited
-      const r4 = await request(app).get('/test/ratelimited');
+      // 4th request must be rate-limited even if attacker attempts to spoof X-Forwarded-For
+      const r4 = await request(app)
+        .get('/test/ratelimited')
+        .set('X-Forwarded-For', '203.0.113.99');
       expect(r4.status).toBe(429);
       expect(r4.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
       expect(r4.headers['retry-after']).toBeDefined();

@@ -434,4 +434,55 @@ describe('Authentication Module & Multi-Tenancy Integration Tests', () => {
       expect(afterRes.body.error.code).toBe('TOKEN_REVOKED');
     });
   });
+
+  describe('7. Strict Input Validation & Zero-Knowledge Key Protection', () => {
+    it('rejects unexpected privilege-escalation fields and private keys on register-org (400 VALIDATION_ERROR)', async () => {
+      // Unexpected role field
+      const resExtra = await request(app).post('/api/v1/auth/register-org').send({
+        name: 'Sneaky Org',
+        slug: 'sneaky-org',
+        adminEmail: 'sneaky@test.com',
+        adminPassword: 'SuperSecretPassword123!',
+        adminFullName: 'Sneaky User',
+        publicKeyPem: tenant1Keys.publicKey,
+        role: 'PLATFORM_ADMIN',
+      });
+      expect(resExtra.status).toBe(400);
+      expect(resExtra.body.error.code).toBe('VALIDATION_ERROR');
+
+      // Accidental private key submitted instead of public key
+      const resPrivKey = await request(app).post('/api/v1/auth/register-org').send({
+        name: 'Bad Key Org',
+        slug: 'bad-key-org',
+        adminEmail: 'badkey@test.com',
+        adminPassword: 'SuperSecretPassword123!',
+        adminFullName: 'Bad Key User',
+        publicKeyPem: tenant1Keys.privateKey,
+      });
+      expect(resPrivKey.status).toBe(400);
+      expect(resPrivKey.body.error.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('rejects unexpected fields on login and malformed targetOrgId on switch-org (400 VALIDATION_ERROR)', async () => {
+      const badLogin = await request(app).post('/api/v1/auth/login').send({
+        email: 'tony@stark.com',
+        password: 'SuperSecretPassword123!',
+        isAdmin: true,
+      });
+      expect(badLogin.status).toBe(400);
+      expect(badLogin.body.error.code).toBe('VALIDATION_ERROR');
+
+      const loginRes = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: 'tony@stark.com', password: 'SuperSecretPassword123!' });
+
+      const badSwitch = await request(app)
+        .post('/api/v1/auth/switch-org')
+        .set('Authorization', `Bearer ${loginRes.body.accessToken}`)
+        .set('X-Requested-With', 'XMLHttpRequest')
+        .send({ targetOrgId: 'not-an-objectid' });
+      expect(badSwitch.status).toBe(400);
+      expect(badSwitch.body.error.code).toBe('VALIDATION_ERROR');
+    });
+  });
 });

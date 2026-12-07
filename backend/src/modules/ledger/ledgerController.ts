@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { createHash } from 'node:crypto';
+import { Types } from 'mongoose';
 import { createTransactionSchema, transactionQuerySchema } from '@ledgerguard/shared';
 import { LedgerService, ledgerService } from './ledgerService.js';
 import { Redis } from 'ioredis';
@@ -157,8 +158,16 @@ export class LedgerController {
       return;
     }
 
+    const txId = req.params.id;
+    if (!txId || !Types.ObjectId.isValid(txId)) {
+      res.status(400).json({
+        error: { code: 'INVALID_TRANSACTION_ID', message: 'Invalid transaction ID format', requestId },
+      });
+      return;
+    }
+
     try {
-      const result = await this.service.getTransactionById(req.tenant.models, req.params.id!);
+      const result = await this.service.getTransactionById(req.tenant.models, txId);
       res.status(200).json(result);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

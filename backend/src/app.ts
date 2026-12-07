@@ -7,6 +7,7 @@ import { env } from './config/env.js';
 import { authRoutes } from './modules/auth/index.js';
 import { ledgerRouter } from './modules/ledger/index.js';
 import { usageRouter } from './modules/usage/index.js';
+import { generalRateLimiter } from './gateway/rateLimit.js';
 import { sanitizeErrorMessage } from './utils/sanitizeError.js';
 import { getControlDbHealthStatus } from './models/control/db.js';
 import { getRedisHealthStatus } from './redis/client.js';
@@ -30,7 +31,18 @@ if (env.NODE_ENV === 'production') {
 }
 
 // Security headers via Helmet
-app.use(helmet());
+app.use(
+  helmet({
+    referrerPolicy: { policy: 'no-referrer' },
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
+
+// Disable caching on API responses to prevent sensitive financial data from lingering in proxies/browsers
+app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 
 // Strict CORS allowlist
 app.use(
@@ -54,10 +66,13 @@ app.use(
       'Content-Type',
       'Authorization',
       'Idempotency-Key',
+      'X-Idempotency-Key',
       'X-Signature',
       'X-Key-Id',
       'X-Timestamp',
       'X-Nonce',
+      'X-Requested-With',
+      'X-CSRF-Protection',
       'X-Simulate-Failure',
     ],
   })
@@ -84,8 +99,8 @@ app.use(cookieParser());
 
 // Mount API routes
 app.use('/api/v1/auth', authRoutes);
-app.use('/api/v1/ledger', ledgerRouter);
-app.use('/api/v1/usage', usageRouter);
+app.use('/api/v1/ledger', generalRateLimiter, ledgerRouter);
+app.use('/api/v1/usage', generalRateLimiter, usageRouter);
 
 // Basic liveness health check route
 app.get('/health', (_req: Request, res: Response) => {

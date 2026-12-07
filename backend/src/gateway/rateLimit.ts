@@ -19,11 +19,8 @@ export function createRateLimiter(options: RateLimiterOptions = {}) {
   const prefix = options.keyPrefix || 'ratelimit:general';
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    const rawForwarded = req.headers['x-forwarded-for'];
-    const clientIp =
-      (typeof rawForwarded === 'string' ? rawForwarded.split(',')[0]?.trim() : undefined) ||
-      req.ip ||
-      '127.0.0.1';
+    // Derive IP from req.ip (respects Express `trust proxy` configuration without trusting raw spoofed headers)
+    const clientIp = req.ip || req.socket?.remoteAddress || '127.0.0.1';
     const requestId = req.requestId || 'unknown';
 
     const key = `${prefix}:${clientIp}`;

@@ -632,5 +632,52 @@ describe('Backend Reliability, Security & Error Hygiene Integration Suite', () =
       expect(jsonRes.body.error.code).toBe('INVALID_JSON');
       expect(jsonRes.body.stack).toBeUndefined();
     });
+
+    it('rejects unexpected payload fields, empty Bearer tokens, invalid transaction IDs, and allows CSRF preflight headers', async () => {
+      // 1. Unexpected extra field on ledger transaction body rejected by strict Zod schema
+      const txPath = '/api/v1/ledger/transactions';
+      const unexpectedBody = {
+        type: 'charge',
+        amountMinor: 100,
+        currency: 'USD',
+        resource: 'api_calls',
+        orgId: betaOrgId, // Disallowed client-supplied tenant field!
+      };
+      const unexpectedRes = await request(app)
+        .post(txPath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set('Idempotency-Key', 'unexpected_field_tx_01')
+        .set(signAlpha('POST', txPath, unexpectedBody))
+        .send(unexpectedBody);
+      expect(unexpectedRes.status).toBe(400);
+      expect(unexpectedRes.body.error.code).toBe('VALIDATION_ERROR');
+
+      // 2. Empty Bearer token rejected cleanly with 401
+      const emptyBearerRes = await request(app)
+        .get('/api/v1/ledger/balance')
+        .set('Authorization', 'Bearer   ');
+      expect(emptyBearerRes.status).toBe(401);
+      expect(emptyBearerRes.body.error.code).toBe('UNAUTHORIZED');
+
+      // 3. Invalid transaction ID format rejected cleanly with 400 (prevents Mongoose CastError leak)
+      const invalidIdPath = '/api/v1/ledger/transactions/not-a-valid-object-id';
+      const invalidIdRes = await request(app)
+        .get(invalidIdPath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set(signAlpha('GET', invalidIdPath));
+      expect(invalidIdRes.status).toBe(400);
+      expect(invalidIdRes.body.error.code).toBe('INVALID_TRANSACTION_ID');
+
+      // 4. CORS preflight for allowed origin permits CSRF & Idempotency headers and API responses set Cache-Control: no-store
+      const preflightRes = await request(productionExpressApp)
+        .options('/api/v1/auth/refresh')
+        .set('Origin', 'http://localhost:5173')
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', 'X-Requested-With, X-CSRF-Protection, Idempotency-Key');
+      expect([200, 204]).toContain(preflightRes.status);
+      expect(preflightRes.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+      expect(preflightRes.headers['access-control-allow-headers']).toContain('X-Requested-With');
+      expect(preflightRes.headers['cache-control']).toBe('no-store');
+    });
   });
 });

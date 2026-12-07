@@ -3,6 +3,7 @@ import { Redis } from 'ioredis';
 import { AuthContext } from '@ledgerguard/shared';
 import { jwtService, JwtService } from './jwt/jwtService.js';
 import { isFamilyRevoked } from '../redis/client.js';
+import { sanitizeErrorMessage } from '../utils/sanitizeError.js';
 
 // Extend Express Request interface to include auth context
 declare global {
@@ -35,6 +36,16 @@ export function createAuthenticateMiddleware(customJwtService?: JwtService, cust
     }
 
     const token = authHeader.slice(7).trim();
+    if (!token) {
+      res.status(401).json({
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Access token is required',
+          requestId,
+        },
+      });
+      return;
+    }
 
     try {
       // 1. Verify RS256 signature and token claims
@@ -74,7 +85,7 @@ export function createAuthenticateMiddleware(customJwtService?: JwtService, cust
       req.auth = payload;
       next();
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Invalid or expired access token';
+      const message = sanitizeErrorMessage(err, 'Invalid or expired access token');
       res.status(401).json({
         error: {
           code: 'UNAUTHORIZED',
