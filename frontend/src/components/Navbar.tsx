@@ -3,13 +3,15 @@ import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { systemApi } from '../api/apiClient';
-import { Shield, Key, Radio, Building2, LogOut, ChevronDown, Check, UserCircle, Server } from 'lucide-react';
+import { formatApiError } from '../utils/format';
+import { Shield, Key, Radio, Building2, LogOut, ChevronDown, Check, UserCircle, Server, AlertCircle, RefreshCw } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
   const { user, currentOrg, organizations, switchOrg, logout, keyPair } = useAuth();
   const { isConnected, connectionError } = useSocket();
   const [orgDropdownOpen, setOrgDropdownOpen] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
 
   const { data: readiness } = useQuery({
     queryKey: ['systemReadiness'],
@@ -19,16 +21,19 @@ export const Navbar: React.FC = () => {
   });
 
   const handleSwitch = async (orgId: string) => {
-    if (orgId === currentOrg?.id) {
+    if (isSwitching || orgId === currentOrg?.id) {
       setOrgDropdownOpen(false);
       return;
     }
+    setSwitchError(null);
     try {
       setIsSwitching(true);
       await switchOrg(orgId);
+      setOrgDropdownOpen(false);
+    } catch (err: unknown) {
+      setSwitchError(formatApiError(err, 'Failed to switch organization'));
     } finally {
       setIsSwitching(false);
-      setOrgDropdownOpen(false);
     }
   };
 
@@ -110,10 +115,16 @@ export const Navbar: React.FC = () => {
                 type="button"
                 onClick={() => setOrgDropdownOpen(!orgDropdownOpen)}
                 disabled={isSwitching}
-                className="flex items-center gap-2 rounded-lg bg-slate-900 border border-slate-700/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-850 hover:border-slate-600 transition-colors"
+                className="flex items-center gap-2 rounded-lg bg-slate-900 border border-slate-700/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-850 hover:border-slate-600 transition-colors disabled:opacity-60"
               >
-                <Building2 className="h-3.5 w-3.5 text-slate-400" />
-                <span className="max-w-[120px] truncate">{currentOrg.name}</span>
+                {isSwitching ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+                ) : (
+                  <Building2 className="h-3.5 w-3.5 text-slate-400" />
+                )}
+                <span className="max-w-[90px] sm:max-w-[120px] truncate">
+                  {isSwitching ? 'Switching...' : currentOrg.name}
+                </span>
                 <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
               </button>
 
@@ -123,10 +134,16 @@ export const Navbar: React.FC = () => {
                     className="fixed inset-0 z-10"
                     onClick={() => setOrgDropdownOpen(false)}
                   />
-                  <div className="absolute right-0 z-20 mt-2 w-56 rounded-xl border border-slate-800 bg-slate-900 p-1 shadow-2xl backdrop-blur-xl">
+                  <div className="absolute right-0 z-20 mt-2 w-60 rounded-xl border border-slate-800 bg-slate-900 p-1 shadow-2xl backdrop-blur-xl">
                     <div className="px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                       Switch Organization
                     </div>
+                    {switchError && (
+                      <div className="mx-2 mb-1.5 flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-950/40 px-2.5 py-1.5 text-[11px] text-rose-300">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400 mt-0.5" />
+                        <span>{switchError}</span>
+                      </div>
+                    )}
                     {organizations.map((org) => (
                       <button
                         key={org.id}

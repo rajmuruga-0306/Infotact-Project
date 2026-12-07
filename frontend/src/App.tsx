@@ -69,6 +69,28 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
+              {/* Quick Section Navigation */}
+              <nav aria-label="Dashboard sections" className="hidden md:flex items-center gap-1 rounded-lg bg-slate-900/90 p-0.5 border border-slate-800">
+                <a
+                  href="#overview"
+                  className="rounded-md px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                >
+                  Overview
+                </a>
+                <a
+                  href="#analytics"
+                  className="rounded-md px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                >
+                  Analytics
+                </a>
+                <a
+                  href="#ledger"
+                  className="rounded-md px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                >
+                  Usage & Ledger
+                </a>
+              </nav>
+
               <div className="flex items-center rounded-lg bg-slate-800 p-0.5 border border-slate-700/60">
                 {(['7d', '30d', '12m'] as AnalyticsTimeRange[]).map((r) => (
                   <button
@@ -93,7 +115,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/70 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition-colors disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${isFetchingAny ? 'animate-spin' : ''}`} />
-                <span>Refresh All</span>
+                <span>{isFetchingAny ? 'Syncing...' : 'Refresh All'}</span>
               </button>
             </div>
           </div>
@@ -126,26 +148,26 @@ export default function App() {
           <AlertsBanner />
 
           {/* Key Metric KPI Cards */}
-          <KpiCards range={range} />
-
-          {/* Billing & Transaction Status Summary */}
-          <BillingSummaryCard range={range} />
+          <section id="overview" className="scroll-mt-20 space-y-6">
+            <KpiCards range={range} />
+            <BillingSummaryCard range={range} />
+          </section>
 
           {/* Analytics & Trend Charts Grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <section id="analytics" className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2">
               <SpendChart range={range} onRangeChange={setRange} />
             </div>
             <div className="lg:col-span-1">
               <ResourceBreakdownChart range={range} />
             </div>
-          </div>
+          </section>
 
           {/* Ledger & Usage Engine Row */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section id="ledger" className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-2 gap-6">
             <UsageMeterForm />
             <LiveLedgerFeed />
-          </div>
+          </section>
         </main>
 
         {/* Footer */}

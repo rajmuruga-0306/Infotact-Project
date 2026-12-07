@@ -2,7 +2,7 @@ import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { usageApi } from '../api/apiClient';
-import { formatCurrency } from '../utils/format';
+import { formatCurrency, formatApiError } from '../utils/format';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 import { Layers, Database, AlertCircle, RefreshCw } from 'lucide-react';
 
@@ -69,7 +69,7 @@ export const ResourceBreakdownChart: React.FC<ResourceBreakdownChartProps> = ({ 
         <div className="flex h-56 flex-col items-center justify-center text-xs text-rose-400 gap-2 text-center px-4">
           <AlertCircle className="h-7 w-7 text-rose-500" />
           <span className="font-medium">
-            Failed to load breakdown: {error instanceof Error ? error.message : 'API Error'}
+            Failed to load breakdown: {formatApiError(error, 'Unable to load resource breakdown')}
           </span>
           <button
             type="button"

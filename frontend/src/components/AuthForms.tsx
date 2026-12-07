@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { formatApiError, sanitizeTenantSlug, validateRegistrationInputs } from '../utils/format';
 import { Shield, Key, Lock, Mail, Building, User, ArrowRight, AlertCircle, Sparkles } from 'lucide-react';
 
 export const AuthForms: React.FC = () => {
@@ -7,6 +8,7 @@ export const AuthForms: React.FC = () => {
   const [tab, setTab] = useState<'login' | 'register'>('login');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const submitLockRef = useRef(false);
 
   // Login form state
   const [loginEmail, setLoginEmail] = useState('');
@@ -21,51 +23,58 @@ export const AuthForms: React.FC = () => {
 
   const handleOrgNameChange = (name: string) => {
     setOrgName(name);
-    // Auto-generate clean slug
-    const generatedSlug = name
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '');
-    setSlug(generatedSlug);
+    setSlug(sanitizeTenantSlug(name));
   };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || isSubmitting) return;
     clearError();
     setLocalError(null);
+    submitLockRef.current = true;
     setIsSubmitting(true);
     try {
-      await login({ email: loginEmail, password: loginPassword });
-    } catch (err: any) {
-      setLocalError(err.message || 'Login failed');
+      await login({ email: loginEmail.trim(), password: loginPassword });
+    } catch (err: unknown) {
+      setLocalError(formatApiError(err, 'Login failed. Verify your credentials and try again.'));
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || isSubmitting) return;
     clearError();
     setLocalError(null);
 
-    if (adminPassword.length < 12) {
-      setLocalError('Password must be at least 12 characters.');
+    const validationError = validateRegistrationInputs({
+      name: orgName,
+      slug,
+      adminFullName,
+      adminEmail,
+      adminPassword,
+    });
+    if (validationError) {
+      setLocalError(validationError);
       return;
     }
 
+    submitLockRef.current = true;
     setIsSubmitting(true);
     try {
       await register({
-        name: orgName,
-        slug,
-        adminFullName,
-        adminEmail,
+        name: orgName.trim(),
+        slug: slug.trim(),
+        adminFullName: adminFullName.trim(),
+        adminEmail: adminEmail.trim(),
         adminPassword,
       });
-    } catch (err: any) {
-      setLocalError(err.message || 'Registration failed');
+    } catch (err: unknown) {
+      setLocalError(formatApiError(err, 'Registration failed. Please review your details and retry.'));
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -90,12 +99,13 @@ export const AuthForms: React.FC = () => {
         <div className="flex rounded-xl bg-slate-900 p-1 border border-slate-800">
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={() => {
               setTab('login');
               clearError();
               setLocalError(null);
             }}
-            className={`w-1/2 rounded-lg py-2 text-xs font-semibold transition-all ${
+            className={`w-1/2 rounded-lg py-2 text-xs font-semibold transition-all disabled:opacity-60 ${
               tab === 'login'
                 ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
                 : 'text-slate-400 hover:text-white'
@@ -105,12 +115,13 @@ export const AuthForms: React.FC = () => {
           </button>
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={() => {
               setTab('register');
               clearError();
               setLocalError(null);
             }}
-            className={`w-1/2 rounded-lg py-2 text-xs font-semibold transition-all ${
+            className={`w-1/2 rounded-lg py-2 text-xs font-semibold transition-all disabled:opacity-60 ${
               tab === 'register'
                 ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
                 : 'text-slate-400 hover:text-white'

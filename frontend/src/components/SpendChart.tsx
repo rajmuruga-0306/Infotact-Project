@@ -2,7 +2,7 @@ import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { usageApi } from '../api/apiClient';
-import { formatCurrency } from '../utils/format';
+import { formatCurrency, formatApiError } from '../utils/format';
 import {
   AreaChart,
   Area,
@@ -88,7 +88,7 @@ export const SpendChart: React.FC<SpendChartProps> = ({ range, onRangeChange }) 
           <div className="flex h-full flex-col items-center justify-center text-xs text-rose-400 gap-2 text-center px-4">
             <AlertCircle className="h-7 w-7 text-rose-500" />
             <span className="font-medium">
-              Failed to load analytics: {error instanceof Error ? error.message : 'API Error'}
+              Failed to load analytics: {formatApiError(error, 'Unable to load spend analytics')}
             </span>
             <button
               type="button"

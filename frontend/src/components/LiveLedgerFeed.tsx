@@ -3,8 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { ledgerApi, usageApi } from '../api/apiClient';
-import { formatCurrency, formatDateTime } from '../utils/format';
-import { Transaction, UsageRecord, AuditLog } from '@ledgerguard/shared';
+import { formatCurrency, formatDateTime, formatApiError } from '../utils/format';
+import { Transaction, LedgerEntry, UsageRecord, AuditLog } from '@ledgerguard/shared';
 import {
   ListFilter,
   CheckCircle2,
@@ -89,6 +89,19 @@ export const LiveLedgerFeed: React.FC = () => {
     refetchInterval: 30000,
   });
 
+  const {
+    data: txDetailData,
+    isLoading: isTxDetailLoading,
+    error: txDetailError,
+    refetch: refetchTxDetail,
+  } = useQuery({
+    queryKey: ['transactionDetail', orgId, expandedId],
+    queryFn: () => ledgerApi.getTransactionById(expandedId!),
+    enabled: !!orgId && !!expandedId && activeTab === 'transactions',
+  });
+
+  const expandedEntries: LedgerEntry[] = txDetailData?.entries || [];
+
   const transactions: Transaction[] = txData?.transactions || [];
   const txPagination = txData?.pagination || { page: txPage, limit: 10, total: 0, totalPages: 1 };
 
@@ -125,7 +138,7 @@ export const LiveLedgerFeed: React.FC = () => {
         <button
           type="button"
           onClick={() => onPageChange(Math.max(1, page - 1))}
-          disabled={page <= 1}
+          disabled={page <= 1 || isFetching}
           className="inline-flex items-center gap-1 rounded-lg border border-slate-700/70 bg-slate-800/70 px-2.5 py-1 text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           <ChevronLeft className="h-3.5 w-3.5" />
@@ -134,7 +147,7 @@ export const LiveLedgerFeed: React.FC = () => {
         <button
           type="button"
           onClick={() => onPageChange(Math.min(totalPages, page + 1))}
-          disabled={page >= totalPages}
+          disabled={page >= totalPages || isFetching}
           className="inline-flex items-center gap-1 rounded-lg border border-slate-700/70 bg-slate-800/70 px-2.5 py-1 text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           Next
@@ -281,7 +294,7 @@ export const LiveLedgerFeed: React.FC = () => {
             <div className="py-12 flex flex-col items-center justify-center text-xs text-rose-400 gap-2">
               <AlertCircle className="h-6 w-6 text-rose-500" />
               <span>
-                Failed to load ledger transactions: {txError instanceof Error ? txError.message : 'API Error'}
+                Failed to load ledger transactions: {formatApiError(txError)}
               </span>
               <button
                 type="button"
@@ -297,8 +310,21 @@ export const LiveLedgerFeed: React.FC = () => {
               <span>Loading ledger feed...</span>
             </div>
           ) : transactions.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-500">
-              No transactions match the selected filters.
+            <div className="py-12 flex flex-col items-center justify-center gap-2 text-center text-xs text-slate-500">
+              <span>No transactions match the selected filters.</span>
+              {(txStatus || txType) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTxStatus('');
+                    setTxType('');
+                    setTxPage(1);
+                  }}
+                  className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition-colors"
+                >
+                  Clear Filters
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -388,35 +414,59 @@ export const LiveLedgerFeed: React.FC = () => {
                                     <span className="text-[10px] font-mono text-slate-400">TX ID: {tx._id}</span>
                                   </div>
 
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
-                                    <div className="rounded-lg bg-slate-900 border border-slate-800 p-2.5">
-                                      <div className="text-slate-400 text-[10px] uppercase tracking-wider">
-                                        Primary Tenant Account
-                                      </div>
-                                      <div className="mt-1 flex items-center justify-between">
-                                        <span className="text-rose-400 font-semibold">
-                                          {isCharge ? 'DEBIT (-)' : 'CREDIT (+)'}
-                                        </span>
-                                        <span className="text-white font-bold">
-                                          {formatCurrency(tx.amountMinor, tx.currency)}
-                                        </span>
-                                      </div>
+                                  {isTxDetailLoading ? (
+                                    <div className="flex items-center gap-2 rounded-lg bg-slate-900 border border-slate-800 p-3 text-xs text-slate-400">
+                                      <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
+                                      <span>Loading double-entry journal lines...</span>
                                     </div>
-
-                                    <div className="rounded-lg bg-slate-900 border border-slate-800 p-2.5">
-                                      <div className="text-slate-400 text-[10px] uppercase tracking-wider">
-                                        Counterpart: PLATFORM_CLEARING
-                                      </div>
-                                      <div className="mt-1 flex items-center justify-between">
-                                        <span className="text-emerald-400 font-semibold">
-                                          {isCharge ? 'CREDIT (+)' : 'DEBIT (-)'}
-                                        </span>
-                                        <span className="text-white font-bold">
-                                          {formatCurrency(tx.amountMinor, tx.currency)}
-                                        </span>
-                                      </div>
+                                  ) : txDetailError ? (
+                                    <div className="flex items-center justify-between gap-2 rounded-lg bg-rose-950/30 border border-rose-500/30 p-2.5 text-xs text-rose-300">
+                                      <span>{formatApiError(txDetailError, 'Unable to load journal entries.')}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => refetchTxDetail()}
+                                        className="rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+                                      >
+                                        Retry
+                                      </button>
                                     </div>
-                                  </div>
+                                  ) : expandedEntries.length > 0 ? (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
+                                      {expandedEntries.map((entry) => {
+                                        const isDebit = entry.direction === 'DEBIT';
+                                        return (
+                                          <div
+                                            key={entry._id}
+                                            className="rounded-lg bg-slate-900 border border-slate-800 p-2.5"
+                                          >
+                                            <div
+                                              className="text-slate-400 text-[10px] uppercase tracking-wider truncate"
+                                              title={entry.accountRef}
+                                            >
+                                              Account: {entry.accountRef}
+                                            </div>
+                                            <div className="mt-1 flex items-center justify-between">
+                                              <span
+                                                className={`${isDebit ? 'text-rose-400' : 'text-emerald-400'} font-semibold`}
+                                              >
+                                                {entry.direction} ({isDebit ? '-' : '+'})
+                                              </span>
+                                              <span className="text-white font-bold">
+                                                {formatCurrency(Number(entry.amountMinor), tx.currency)}
+                                              </span>
+                                            </div>
+                                            <div className="mt-1 text-[10px] text-slate-500">
+                                              Balance after: {formatCurrency(Number(entry.balanceAfterMinor), tx.currency)}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : (
+                                    <div className="rounded-lg bg-slate-900 border border-slate-800 p-2.5 text-[11px] text-slate-400">
+                                      No persisted double-entry journal lines recorded (status: {tx.status}).
+                                    </div>
+                                  )}
 
                                   <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2 text-[10px] font-mono text-slate-400 space-y-1">
                                     <div>
@@ -457,7 +507,7 @@ export const LiveLedgerFeed: React.FC = () => {
             <div className="py-12 flex flex-col items-center justify-center text-xs text-rose-400 gap-2">
               <AlertCircle className="h-6 w-6 text-rose-500" />
               <span>
-                Failed to load usage records: {usageError instanceof Error ? usageError.message : 'API Error'}
+                Failed to load usage records: {formatApiError(usageError)}
               </span>
               <button
                 type="button"
@@ -473,8 +523,20 @@ export const LiveLedgerFeed: React.FC = () => {
               <span>Loading usage records...</span>
             </div>
           ) : usageRecords.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-500">
-              No usage records match the selected filters.
+            <div className="py-12 flex flex-col items-center justify-center gap-2 text-center text-xs text-slate-500">
+              <span>No usage records match the selected filters.</span>
+              {usageBilled !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUsageBilled('all');
+                    setUsagePage(1);
+                  }}
+                  className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition-colors"
+                >
+                  Clear Filters
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -554,7 +616,7 @@ export const LiveLedgerFeed: React.FC = () => {
             <div className="py-12 flex flex-col items-center justify-center text-xs text-rose-400 gap-2">
               <AlertCircle className="h-6 w-6 text-rose-500" />
               <span>
-                Failed to load audit logs: {auditError instanceof Error ? auditError.message : 'API Error'}
+                Failed to load audit logs: {formatApiError(auditError)}
               </span>
               <button
                 type="button"

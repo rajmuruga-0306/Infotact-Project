@@ -2,7 +2,7 @@ import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { usageApi } from '../api/apiClient';
-import { formatCurrency } from '../utils/format';
+import { formatCurrency, formatApiError } from '../utils/format';
 import { CheckCircle2, Clock, XCircle, RotateCcw, AlertCircle, PieChart as PieIcon, RefreshCw } from 'lucide-react';
 
 interface BillingSummaryCardProps {
@@ -104,7 +104,7 @@ export const BillingSummaryCard: React.FC<BillingSummaryCardProps> = ({ range })
       {error ? (
         <div className="py-8 flex flex-col items-center justify-center text-xs text-rose-400 gap-2">
           <AlertCircle className="h-6 w-6 text-rose-500" />
-          <span>Failed to load billing summary: {error instanceof Error ? error.message : 'API Error'}</span>
+          <span>Failed to load billing summary: {formatApiError(error, 'Unable to load summary')}</span>
           <button
             type="button"
             onClick={() => {

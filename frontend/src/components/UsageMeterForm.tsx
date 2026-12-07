@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { usageApi } from '../api/apiClient';
-import { formatCurrency } from '../utils/format';
-import { Play, Sparkles, Layers, CheckCircle, AlertCircle, ArrowRight } from 'lucide-react';
+import { formatCurrency, formatApiError, validateUsageUnits } from '../utils/format';
+import { Play, Sparkles, Layers, CheckCircle, AlertCircle, ArrowRight, X } from 'lucide-react';
 
 interface Tier {
   upToUnits: number | null;
@@ -27,6 +27,7 @@ export const UsageMeterForm: React.FC = () => {
   const [units, setUnits] = useState<number>(2500);
   const [settleImmediately, setSettleImmediately] = useState<boolean>(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const actionLockRef = useRef(false);
 
   // Fetch active graduated pricing plans scoped to organization
   const {
@@ -116,8 +117,11 @@ export const UsageMeterForm: React.FC = () => {
     onError: (err: unknown) => {
       setFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : 'Failed to record usage event',
+        message: formatApiError(err, 'Failed to record usage event'),
       });
+    },
+    onSettled: () => {
+      actionLockRef.current = false;
     },
   });
 
@@ -149,10 +153,32 @@ export const UsageMeterForm: React.FC = () => {
     onError: (err: unknown) => {
       setFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : 'Failed to settle unbilled usage',
+        message: formatApiError(err, 'Failed to settle unbilled usage'),
       });
     },
+    onSettled: () => {
+      actionLockRef.current = false;
+    },
   });
+
+  const isBusy = recordMutation.isPending || settleMutation.isPending;
+
+  const handleRecordClick = () => {
+    if (actionLockRef.current || isBusy) return;
+    const validationError = validateUsageUnits(units);
+    if (validationError) {
+      setFeedback({ type: 'error', message: validationError });
+      return;
+    }
+    actionLockRef.current = true;
+    recordMutation.mutate();
+  };
+
+  const handleSettleClick = () => {
+    if (actionLockRef.current || isBusy) return;
+    actionLockRef.current = true;
+    settleMutation.mutate();
+  };
 
   const resourceOptions =
     availablePlans.length > 0
@@ -177,9 +203,9 @@ export const UsageMeterForm: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => settleMutation.mutate()}
-          disabled={settleMutation.isPending}
-          className="rounded-lg bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-750 hover:text-white transition-colors flex items-center gap-1.5 disabled:opacity-50 self-start sm:self-auto"
+          onClick={handleSettleClick}
+          disabled={isBusy}
+          className="rounded-lg bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-750 hover:text-white transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed self-start sm:self-auto"
         >
           <Layers className="h-3.5 w-3.5 text-indigo-400" />
           <span>{settleMutation.isPending ? 'Settling...' : 'Batch Settle Unbilled'}</span>
@@ -194,8 +220,9 @@ export const UsageMeterForm: React.FC = () => {
           </label>
           <select
             value={resource}
+            disabled={isBusy}
             onChange={(e) => setResource(e.target.value)}
-            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-medium text-slate-200 capitalize focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-medium text-slate-200 capitalize focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60"
           >
             {resourceOptions.map((opt) => (
               <option key={opt.resource} value={opt.resource} className="capitalize">
@@ -213,12 +240,30 @@ export const UsageMeterForm: React.FC = () => {
           <input
             type="number"
             min={1}
-            max={1000000}
+            max={1000000000}
             step={100}
+            disabled={isBusy}
             value={units}
             onChange={(e) => setUnits(Math.max(1, parseInt(e.target.value, 10) || 1))}
-            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono font-medium text-white focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono font-medium text-white focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60"
           />
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {[100, 1000, 5000, 10000].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                disabled={isBusy}
+                onClick={() => setUnits(preset)}
+                className={`rounded px-1.5 py-0.5 text-[10px] font-mono border transition-colors disabled:opacity-50 ${
+                  units === preset
+                    ? 'bg-indigo-600/30 border-indigo-500/50 text-indigo-200'
+                    : 'bg-slate-800/70 border-slate-700/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {preset.toLocaleString()}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Immediate Settlement Toggle */}
@@ -226,6 +271,7 @@ export const UsageMeterForm: React.FC = () => {
           <label className="flex items-center gap-2 cursor-pointer mb-2.5">
             <input
               type="checkbox"
+              disabled={isBusy}
               checked={settleImmediately}
               onChange={(e) => setSettleImmediately(e.target.checked)}
               className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-indigo-500 focus:ring-offset-slate-900"
@@ -235,9 +281,9 @@ export const UsageMeterForm: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => recordMutation.mutate()}
-            disabled={recordMutation.isPending || units <= 0}
-            className="w-full flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-600/30 hover:bg-indigo-500 transition-colors disabled:opacity-50"
+            onClick={handleRecordClick}
+            disabled={isBusy || units <= 0}
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-600/30 hover:bg-indigo-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Sparkles className="h-4 w-4" />
             <span>{recordMutation.isPending ? 'Signing & Ingesting...' : 'Record & Post Transaction'}</span>
@@ -288,18 +334,28 @@ export const UsageMeterForm: React.FC = () => {
       {/* Result / Error Notification */}
       {feedback && (
         <div
-          className={`mt-3 flex items-center gap-2 rounded-xl border p-3 text-xs ${
+          className={`mt-3 flex items-center justify-between gap-2 rounded-xl border p-3 text-xs ${
             feedback.type === 'success'
               ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
               : 'bg-rose-950/40 border-rose-500/30 text-rose-300'
           }`}
         >
-          {feedback.type === 'success' ? (
-            <CheckCircle className="h-4 w-4 shrink-0 text-emerald-400" />
-          ) : (
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-          )}
-          <span className="leading-snug">{feedback.message}</span>
+          <div className="flex items-center gap-2 min-w-0">
+            {feedback.type === 'success' ? (
+              <CheckCircle className="h-4 w-4 shrink-0 text-emerald-400" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+            )}
+            <span className="leading-snug">{feedback.message}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => setFeedback(null)}
+            className="rounded p-0.5 opacity-70 hover:opacity-100 transition-opacity shrink-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </div>

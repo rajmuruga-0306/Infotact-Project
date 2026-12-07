@@ -1,6 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatCurrency, formatDateTime } from '../src/utils/format.ts';
+import {
+  formatCurrency,
+  formatDateTime,
+  formatApiError,
+  sanitizeTenantSlug,
+  validateRegistrationInputs,
+  validateUsageUnits,
+} from '../src/utils/format.ts';
 import { normalizeReadinessPayload } from '../src/utils/health.ts';
 
 describe('Frontend Formatting & Currency Helpers', () => {
@@ -22,6 +29,51 @@ describe('Frontend Formatting & Currency Helpers', () => {
     assert.equal(typeof formatted, 'string');
     assert.ok(formatted.length > 0);
     assert.equal(formatDateTime('invalid-date'), 'invalid-date');
+  });
+});
+
+describe('API Error Formatting & Client Validation Helpers', () => {
+  it('translates known API error codes into friendly messages with request reference', () => {
+    const msg = formatApiError({
+      code: 'INSUFFICIENT_FUNDS',
+      message: 'Raw DB message',
+      requestId: 'req_1234567890',
+    });
+    assert.match(msg, /insufficient/i);
+    assert.match(msg, /\(Ref: req_1234\)/);
+
+    const networkMsg = formatApiError({ code: 'NETWORK_UNREACHABLE', message: 'fetch failed' });
+    assert.match(networkMsg, /Unable to reach the LedgerGuard backend API/);
+
+    assert.equal(formatApiError(null, 'Custom fallback'), 'Custom fallback');
+  });
+
+  it('sanitizes tenant slugs and validates registration & usage inputs', () => {
+    assert.equal(sanitizeTenantSlug('  Acme Financial Cloud!! '), 'acme-financial-cloud');
+    assert.equal(
+      validateRegistrationInputs({
+        name: 'A',
+        slug: 'acme',
+        adminFullName: 'Alice',
+        adminEmail: 'alice@acme.com',
+        adminPassword: 'Password1234!',
+      }),
+      'Organization name must be at least 2 characters.'
+    );
+    assert.equal(
+      validateRegistrationInputs({
+        name: 'Acme Corp',
+        slug: 'acme-corp',
+        adminFullName: 'Alice',
+        adminEmail: 'alice@acme.com',
+        adminPassword: 'Password1234!',
+      }),
+      null
+    );
+
+    assert.match(validateUsageUnits(0) || '', /greater than zero/);
+    assert.match(validateUsageUnits(2_000_000_000) || '', /cannot exceed/);
+    assert.equal(validateUsageUnits(2500), null);
   });
 });
 
