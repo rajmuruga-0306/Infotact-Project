@@ -86,15 +86,38 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setConnectionError(null);
     });
 
-    socket.on('disconnect', () => {
+    socket.on('disconnect', (reason) => {
       setIsConnected(false);
-      setConnectionStatus('disconnected');
+      setConnectionStatus(reason === 'io server disconnect' ? 'error' : 'disconnected');
     });
 
     socket.on('connect_error', (err) => {
       setIsConnected(false);
       setConnectionStatus('error');
-      setConnectionError(err?.message || 'Real-time channel unavailable');
+      const rawMsg = err?.message || '';
+      if (rawMsg.includes('SESSION_REVOKED') || rawMsg.includes('AUTHENTICATION_REQUIRED') || rawMsg.includes('UNAUTHORIZED')) {
+        setConnectionError('Real-time authentication expired. Refresh session or sign in again.');
+      } else if (rawMsg.includes('SERVICE_UNAVAILABLE')) {
+        setConnectionError('Backend authentication dependency is temporarily unavailable.');
+      } else {
+        setConnectionError('Real-time channel unavailable. Falling back to periodic sync.');
+      }
+    });
+
+    socket.io.on('reconnect_attempt', () => {
+      setConnectionStatus('connecting');
+    });
+
+    socket.io.on('reconnect', () => {
+      setIsConnected(true);
+      setConnectionStatus('connected');
+      setConnectionError(null);
+    });
+
+    socket.io.on('reconnect_failed', () => {
+      setIsConnected(false);
+      setConnectionStatus('error');
+      setConnectionError('Unable to reconnect to real-time updates after multiple retries.');
     });
 
     // 1. Transaction posted / succeeded
@@ -130,6 +153,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     // 3. Limit Warning (Monthly quota >= 80%)
     socket.on(SOCKET_EVENTS.LIMIT_WARNING, (payload: LimitWarningPayload) => {
+      if (payload.orgId && payload.orgId !== currentOrg.id) {
+        return;
+      }
       setLastEvent({ name: 'limit:warning', timestamp: new Date().toISOString() });
       queryClient.invalidateQueries({ queryKey: ['balance'] });
       queryClient.invalidateQueries({ queryKey: ['analytics'] });

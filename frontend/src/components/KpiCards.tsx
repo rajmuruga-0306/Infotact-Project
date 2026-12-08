@@ -2,7 +2,7 @@ import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { ledgerApi, usageApi } from '../api/apiClient';
-import { formatCurrency } from '../utils/format';
+import { formatCurrency, formatApiError } from '../utils/format';
 import { Wallet, ShieldCheck, Gauge, Activity, ArrowUpRight, ArrowDownRight, RefreshCw, AlertCircle } from 'lucide-react';
 
 interface KpiCardsProps {
@@ -18,6 +18,7 @@ export const KpiCards: React.FC<KpiCardsProps> = ({ range }) => {
     isLoading: isBalanceLoading,
     isFetching: isBalanceFetching,
     error: balanceError,
+    refetch: refetchBalance,
   } = useQuery({
     queryKey: ['balance', orgId],
     queryFn: ledgerApi.getBalance,
@@ -30,6 +31,7 @@ export const KpiCards: React.FC<KpiCardsProps> = ({ range }) => {
     isLoading: isAnalyticsLoading,
     isFetching: isAnalyticsFetching,
     error: analyticsError,
+    refetch: refetchAnalytics,
   } = useQuery({
     queryKey: ['analytics', orgId, range],
     queryFn: () => usageApi.getAnalytics(range),
@@ -74,9 +76,21 @@ export const KpiCards: React.FC<KpiCardsProps> = ({ range }) => {
         </div>
         <div className="mt-3">
           {balanceError ? (
-            <span className="text-rose-400 text-xs font-medium flex items-center gap-1.5 py-1">
-              <AlertCircle className="h-4 w-4 shrink-0" /> Sync Error
-            </span>
+            <div className="space-y-1">
+              <span
+                title={formatApiError(balanceError, 'Failed to fetch ledger balance')}
+                className="text-rose-400 text-xs font-medium flex items-center gap-1.5 py-1"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0" /> Sync Error
+              </span>
+              <button
+                type="button"
+                onClick={() => refetchBalance()}
+                className="text-[11px] font-medium text-indigo-400 hover:text-indigo-300 underline"
+              >
+                Retry sync
+              </button>
+            </div>
           ) : isLoading ? (
             <div className="h-8 w-28 rounded-lg bg-slate-800 animate-pulse" />
           ) : (
@@ -104,7 +118,9 @@ export const KpiCards: React.FC<KpiCardsProps> = ({ range }) => {
             </div>
           )}
           <p className="mt-1.5 text-xs text-slate-400">
-            {balanceError ? 'Failed to fetch ledger balance' : 'Double-entry posted account balance'}
+            {balanceError
+              ? formatApiError(balanceError, 'Failed to fetch ledger balance')
+              : 'Double-entry posted account balance'}
           </p>
         </div>
         {isBalanceFetching && !isBalanceLoading && (
@@ -189,9 +205,21 @@ export const KpiCards: React.FC<KpiCardsProps> = ({ range }) => {
         </div>
         <div className="mt-3">
           {analyticsError ? (
-            <span className="text-rose-400 text-xs font-medium flex items-center gap-1.5 py-1">
-              <AlertCircle className="h-4 w-4 shrink-0" /> Unavailable
-            </span>
+            <div className="space-y-1">
+              <span
+                title={formatApiError(analyticsError, 'Failed to fetch usage analytics')}
+                className="text-rose-400 text-xs font-medium flex items-center gap-1.5 py-1"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0" /> Unavailable
+              </span>
+              <button
+                type="button"
+                onClick={() => refetchAnalytics()}
+                className="text-[11px] font-medium text-indigo-400 hover:text-indigo-300 underline"
+              >
+                Retry analytics
+              </button>
+            </div>
           ) : isLoading ? (
             <div className="h-8 w-28 rounded-lg bg-slate-800 animate-pulse" />
           ) : (
@@ -205,7 +233,9 @@ export const KpiCards: React.FC<KpiCardsProps> = ({ range }) => {
             </div>
           )}
           <p className="mt-1.5 text-xs text-slate-400">
-            {formatCurrency(analytics?.summary?.totalSpendMinor, currency)} across {totalTxCount} txns
+            {analyticsError
+              ? formatApiError(analyticsError, 'Failed to load usage summary')
+              : `${formatCurrency(analytics?.summary?.totalSpendMinor, currency)} across ${totalTxCount} txns`}
           </p>
         </div>
         {isAnalyticsFetching && !isAnalyticsLoading && (

@@ -130,12 +130,14 @@ describe('Full End-to-End Application Workflow Integration Tests', () => {
   it('reports healthy liveness (/health) and readiness (/ready) when MongoDB and Redis are connected without exposing secrets', async () => {
     const healthRes = await request(app).get('/health');
     expect(healthRes.status).toBe(200);
+    expect(healthRes.headers['cache-control']).toBe('no-store');
     expect(healthRes.body.status).toBe('ok');
     expect(healthRes.body.service).toBe('ledgerguard-api');
     expect(typeof healthRes.body.uptimeSeconds).toBe('number');
 
     const readyRes = await request(app).get('/ready');
     expect(readyRes.status).toBe(200);
+    expect(readyRes.headers['cache-control']).toBe('no-store');
     expect(readyRes.body.status).toBe('ready');
     expect(readyRes.body.checks.mongodb).toBe('ok');
     expect(readyRes.body.checks.redis).toBe('ok');

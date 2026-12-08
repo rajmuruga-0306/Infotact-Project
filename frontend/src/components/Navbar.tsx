@@ -8,7 +8,7 @@ import { Shield, Key, Radio, Building2, LogOut, ChevronDown, Check, UserCircle, 
 
 export const Navbar: React.FC = () => {
   const { user, currentOrg, organizations, switchOrg, logout, keyPair } = useAuth();
-  const { isConnected, connectionError } = useSocket();
+  const { isConnected, connectionStatus, connectionError } = useSocket();
   const [orgDropdownOpen, setOrgDropdownOpen] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
@@ -63,7 +63,7 @@ export const Navbar: React.FC = () => {
           {/* System Readiness Indicator */}
           {readiness && (
             <div
-              title={`API: ${readiness.status.toUpperCase()} | MongoDB: ${readiness.checks.mongodb} | Redis: ${readiness.checks.redis}`}
+              title={`API: ${readiness.status.toUpperCase()} | MongoDB: ${readiness.checks.mongodb} (${readiness.checks.latenciesMs?.mongodb ?? '—'}ms) | Redis: ${readiness.checks.redis} (${readiness.checks.latenciesMs?.redis ?? '—'}ms)`}
               className={`hidden sm:flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-mono border ${
                 readiness.status === 'ready'
                   ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-400'
@@ -89,11 +89,29 @@ export const Navbar: React.FC = () => {
             className={`flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium transition-colors border ${
               isConnected
                 ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-400'
+                : connectionStatus === 'connecting'
+                ? 'bg-amber-950/40 border-amber-500/30 text-amber-300'
                 : 'bg-rose-950/40 border-rose-500/30 text-rose-400'
             }`}
           >
-            <Radio className={`h-3 w-3 ${isConnected ? 'animate-pulse text-emerald-400' : 'text-rose-400'}`} />
-            <span>{isConnected ? 'LIVE WS' : 'WS OFFLINE'}</span>
+            <Radio
+              className={`h-3 w-3 ${
+                isConnected
+                  ? 'animate-pulse text-emerald-400'
+                  : connectionStatus === 'connecting'
+                  ? 'animate-spin text-amber-300'
+                  : 'text-rose-400'
+              }`}
+            />
+            <span>
+              {isConnected
+                ? 'LIVE WS'
+                : connectionStatus === 'connecting'
+                ? 'WS SYNCING'
+                : connectionStatus === 'error'
+                ? 'WS ERROR'
+                : 'WS OFFLINE'}
+            </span>
           </div>
 
           {/* Zero-Knowledge Key Status */}

@@ -292,5 +292,51 @@ describe('Real-Time WebSockets & Tenant Room Isolation Tests (Phase 6 Gate)', ()
       expect(usage.units).toBe(250);
       expect(usage.costMinor).toBe(2500);
     });
+
+    it('rejects empty Bearer handshake headers and blocks cross-tenant or malformed broadcast scopes', async () => {
+      // 1. Empty Bearer header rejected cleanly
+      const emptyBearerSocket = ioClient(serverUrl, {
+        extraHeaders: { authorization: 'Bearer   ' },
+        transports: ['websocket'],
+        reconnection: false,
+      });
+      const authErr = await new Promise<string>((resolve) => {
+        emptyBearerSocket.on('connect_error', (err) => resolve(err.message));
+      });
+      expect(authErr).toContain('AUTHENTICATION_REQUIRED');
+      emptyBearerSocket.close();
+
+      // 2. Mismatched payload.orgId in limit:warning or wildcard/malformed orgId must NOT emit
+      const alphaWarnings: unknown[] = [];
+      const betaWarnings: unknown[] = [];
+      alphaSocket.on(SOCKET_EVENTS.LIMIT_WARNING, (d) => alphaWarnings.push(d));
+      betaSocket.on(SOCKET_EVENTS.LIMIT_WARNING, (d) => betaWarnings.push(d));
+
+      broadcastLimitWarning(orgAlphaId, {
+        orgId: orgBetaId, // Mismatched tenant payload!
+        currentSpendMinor: 90000,
+        monthlyLimitMinor: 100000,
+        percentUsed: 90,
+        warnedAt: new Date().toISOString(),
+      });
+      broadcastLimitWarning(`${orgAlphaId}:*`, {
+        orgId: orgAlphaId,
+        currentSpendMinor: 90000,
+        monthlyLimitMinor: 100000,
+        percentUsed: 90,
+        warnedAt: new Date().toISOString(),
+      });
+      broadcastLimitWarning('', {
+        orgId: '',
+        currentSpendMinor: 90000,
+        monthlyLimitMinor: 100000,
+        percentUsed: 90,
+        warnedAt: new Date().toISOString(),
+      });
+
+      await new Promise((r) => setTimeout(r, 100));
+      expect(alphaWarnings).toHaveLength(0);
+      expect(betaWarnings).toHaveLength(0);
+    });
   });
 });

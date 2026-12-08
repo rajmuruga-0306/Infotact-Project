@@ -4,6 +4,7 @@ import { Redis } from 'ioredis';
 import {
   SOCKET_EVENTS,
   TransactionSucceededPayload,
+  TransactionFailedPayload,
   LimitWarningPayload,
   SecurityAlertPayload,
   UsageUpdatedPayload,
@@ -13,6 +14,7 @@ import {
 import { env } from '../config/env.js';
 import { JwtService, jwtService as defaultJwtService, DecodedAccessToken } from '../gateway/jwt/jwtService.js';
 import { getRedisClient, isFamilyRevoked } from '../redis/client.js';
+import { sanitizeErrorMessage } from '../utils/sanitizeError.js';
 
 export interface SocketData {
   user: {
@@ -57,6 +59,16 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
     transports: ['websocket', 'polling'],
   });
 
+  // Sanitized engine-level transport/handshake connection error logging
+  if (io.engine) {
+    io.engine.on('connection_error', (err: { code?: number; message?: string }) => {
+      if (process.env.NODE_ENV !== 'test') {
+        // eslint-disable-next-line no-console
+        console.warn('[Socket.IO Engine Error]:', sanitizeErrorMessage(err?.message, 'Transport connection failed'));
+      }
+    });
+  }
+
   // Handshake Authentication Middleware
   io.use(async (socket: TypedSocket, next) => {
     try {
@@ -64,14 +76,14 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
 
       // 1. Extract from auth payload
       if (socket.handshake.auth && typeof socket.handshake.auth.token === 'string') {
-        token = socket.handshake.auth.token;
+        token = socket.handshake.auth.token.trim();
       }
 
       // 2. Extract from Authorization header
       if (!token && socket.handshake.headers.authorization) {
-        const parts = socket.handshake.headers.authorization.split(' ');
+        const parts = socket.handshake.headers.authorization.trim().split(/\s+/);
         if (parts.length === 2 && parts[0]?.toLowerCase() === 'bearer') {
-          token = parts[1];
+          token = parts[1]?.trim();
         }
       }
 
@@ -80,7 +92,7 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
         const cookies = socket.handshake.headers.cookie.split(';').map((c) => c.trim());
         for (const cookie of cookies) {
           if (cookie.startsWith('access_token=')) {
-            token = cookie.substring('access_token='.length);
+            token = cookie.substring('access_token='.length).trim();
             break;
           }
         }
@@ -95,8 +107,8 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
       try {
         decoded = jwt.verifyAccessToken(token);
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : 'Invalid access token';
-        return next(new Error(`UNAUTHORIZED: ${message}`));
+        const safeMsg = sanitizeErrorMessage(err, 'Invalid access token');
+        return next(new Error(`UNAUTHORIZED: ${safeMsg}`));
       }
 
       // Check for revoked token family in Redis (matches revokeFamily key prefix)
@@ -111,7 +123,7 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
       }
 
       // Verify required tenant and user claims exist
-      if (!decoded.orgId || !decoded.userId) {
+      if (!decoded.orgId || !decoded.userId || !isValidTenantScope(decoded.orgId)) {
         return next(new Error('UNAUTHORIZED: Token missing required organization or user claims'));
       }
 
@@ -126,8 +138,8 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
 
       next();
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Authentication failure';
-      next(new Error(`AUTHENTICATION_ERROR: ${message}`));
+      const safeMsg = sanitizeErrorMessage(err, 'Authentication failure');
+      next(new Error(`AUTHENTICATION_ERROR: ${safeMsg}`));
     }
   });
 
@@ -145,6 +157,13 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
       socket.emit('ping' as any);
     });
 
+    socket.on('error', (err: unknown) => {
+      if (process.env.NODE_ENV !== 'test') {
+        // eslint-disable-next-line no-console
+        console.warn(`[Socket.IO Client Error] org=${orgId}:`, sanitizeErrorMessage(err, 'Socket error'));
+      }
+    });
+
     socket.on('disconnect', () => {
       socket.leave(tenantRoom);
       socket.leave(userRoom);
@@ -153,6 +172,22 @@ export function initSocketServer(httpServer: HttpServer, options: SocketServerOp
 
   ioInstance = io;
   return io;
+}
+
+/**
+ * Validates that an orgId represents a single safe tenant identifier (no wildcards or room delimiters)
+ * and, when payloadOrgId is present, guarantees strict tenant-scope equality.
+ */
+function isValidTenantScope(orgId: string, payloadOrgId?: string): boolean {
+  if (!orgId || typeof orgId !== 'string') return false;
+  const trimmed = orgId.trim();
+  if (!trimmed || trimmed !== orgId || trimmed.includes(':') || trimmed.includes('*')) {
+    return false;
+  }
+  if (payloadOrgId !== undefined && payloadOrgId !== trimmed) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -173,16 +208,24 @@ export function setSocketServer(io: TypedSocketServer | null): void {
  * Broadcasts a successful posted transaction event to the tenant room.
  */
 export function broadcastTransactionPosted(orgId: string, payload: TransactionSucceededPayload): void {
-  if (!ioInstance) return;
+  if (!ioInstance || !isValidTenantScope(orgId)) return;
   ioInstance.to(`tenant:${orgId}`).emit(SOCKET_EVENTS.TRANSACTION_POSTED, payload);
   ioInstance.to(`tenant:${orgId}`).emit(SOCKET_EVENTS.TRANSACTION_SUCCEEDED, payload);
 }
 
 /**
- * Broadcasts a monthly limit threshold warning to the tenant room.
+ * Broadcasts a failed transaction event strictly to the validated tenant room.
+ */
+export function broadcastTransactionFailed(orgId: string, payload: TransactionFailedPayload): void {
+  if (!ioInstance || !isValidTenantScope(orgId)) return;
+  ioInstance.to(`tenant:${orgId}`).emit(SOCKET_EVENTS.TRANSACTION_FAILED, payload);
+}
+
+/**
+ * Broadcasts a monthly limit threshold warning strictly to the validated tenant room.
  */
 export function broadcastLimitWarning(orgId: string, payload: LimitWarningPayload): void {
-  if (!ioInstance) return;
+  if (!ioInstance || !isValidTenantScope(orgId, payload.orgId)) return;
   ioInstance.to(`tenant:${orgId}`).emit(SOCKET_EVENTS.LIMIT_WARNING, payload);
 }
 
@@ -190,7 +233,7 @@ export function broadcastLimitWarning(orgId: string, payload: LimitWarningPayloa
  * Broadcasts a security alert (replay attack, signature failure, etc.) to the tenant room.
  */
 export function broadcastSecurityAlert(orgId: string, payload: SecurityAlertPayload): void {
-  if (!ioInstance) return;
+  if (!ioInstance || !isValidTenantScope(orgId)) return;
   ioInstance.to(`tenant:${orgId}`).emit(SOCKET_EVENTS.SECURITY_ALERT, payload);
 }
 
@@ -198,6 +241,6 @@ export function broadcastSecurityAlert(orgId: string, payload: SecurityAlertPayl
  * Broadcasts metered usage updates to the tenant room.
  */
 export function broadcastUsageUpdated(orgId: string, payload: UsageUpdatedPayload): void {
-  if (!ioInstance) return;
+  if (!ioInstance || !isValidTenantScope(orgId)) return;
   ioInstance.to(`tenant:${orgId}`).emit(SOCKET_EVENTS.USAGE_UPDATED, payload);
 }

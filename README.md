@@ -268,6 +268,17 @@ npm run build
      ```
    - Configure your platform health check on `GET /ready` (or `/health` for basic process liveness).
 
+### Production Security Checklist
+
+Before exposing LedgerGuard to production traffic, verify all items below:
+- [ ] `NODE_ENV=production` and `DEMO_MODE=false` (`envSchema` rejects `DEMO_MODE=true` or non-PEM keys at startup).
+- [ ] `MONGODB_URI` points to a MongoDB Replica Set (required for ACID double-entry transactions) and `MAX_TENANT_CONNECTIONS` fits your cluster connection budget (`5 * (1 + MAX_TENANT_CONNECTIONS)` per instance).
+- [ ] `REDIS_URL` uses TLS (`rediss://...`) for distributed locks, nonce replay protection, rate limiting, and session family revocation.
+- [ ] Gateway RS256 keys (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`) are injected via secret manager and rotated safely using `JWT_PREVIOUS_KEY_ID` / `JWT_PREVIOUS_PUBLIC_KEY`.
+- [ ] `CORS_ORIGINS` lists only exact `https://` frontend origins (no wildcards or trailing slashes).
+- [ ] HTTPS TLS termination is active in front of both Express and Socket.IO (`app.set('trust proxy', 1)` enables `Secure` refresh cookies behind reverse proxies).
+- [ ] Health monitoring polls `GET /ready` (non-cached `Cache-Control: no-store`, returns `200 ready` or `503 degraded` without leaking infrastructure URIs or secrets).
+
 3. **Frontend Static Build:**
    - If the frontend is hosted on a different origin from the backend API, set `VITE_API_URL` (e.g., `https://api.example.com/api/v1`) and `VITE_SOCKET_URL` (e.g., `https://api.example.com`) at build time before running `npm run build --workspace=frontend`.
    - Serve the generated `frontend/dist` directory via a CDN or static web server configured with SPA fallback to `index.html`.

@@ -104,6 +104,7 @@ app.use('/api/v1/usage', generalRateLimiter, usageRouter);
 
 // Basic liveness health check route
 app.get('/health', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.status(200).json({
     status: 'ok',
     service: 'ledgerguard-api',
@@ -115,6 +116,7 @@ app.get('/health', (_req: Request, res: Response) => {
 
 // Readiness probe verifying Control MongoDB and Redis connectivity without exposing secrets
 app.get('/ready', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   const [mongodb, redis] = await Promise.all([getControlDbHealthStatus(), getRedisHealthStatus()]);
   const poolStats = tenantConnectionManager.getPoolStats();
   const allReady = mongodb.status === 'ok' && redis.status === 'ok';
