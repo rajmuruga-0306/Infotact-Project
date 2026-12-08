@@ -81,6 +81,15 @@ export class LedgerController {
       if (message.includes('SIMULATION_PROHIBITED_IN_PRODUCTION')) {
         statusCode = 400;
         errorCode = 'SIMULATION_PROHIBITED_IN_PRODUCTION';
+      } else if (message.includes('INVALID_AMOUNT')) {
+        statusCode = 400;
+        errorCode = 'INVALID_AMOUNT';
+      } else if (message.includes('INVALID_ORIGINAL_TRANSACTION_ID')) {
+        statusCode = 400;
+        errorCode = 'INVALID_ORIGINAL_TRANSACTION_ID';
+      } else if (message.includes('MISSING_ORIGINAL_TRANSACTION')) {
+        statusCode = 400;
+        errorCode = 'MISSING_ORIGINAL_TRANSACTION';
       } else if (message.includes('IDEMPOTENCY_PAYLOAD_MISMATCH')) {
         statusCode = 409;
         errorCode = 'IDEMPOTENCY_PAYLOAD_MISMATCH';
@@ -110,10 +119,16 @@ export class LedgerController {
         errorCode = 'LOCK_LOST';
       }
 
+      const isKnownDomainError = errorCode !== 'TRANSACTION_FAILED';
+      const safeMessage =
+        statusCode >= 500 || !isKnownDomainError
+          ? sanitizeErrorMessage(err, 'Ledger transaction could not be processed')
+          : sanitizeErrorMessage(message, message);
+
       res.status(statusCode).json({
         error: {
           code: errorCode,
-          message: statusCode >= 500 ? sanitizeErrorMessage(err, 'Internal ledger processing error') : sanitizeErrorMessage(message, message),
+          message: safeMessage,
           requestId,
         },
       });

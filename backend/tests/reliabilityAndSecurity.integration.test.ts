@@ -680,4 +680,203 @@ describe('Backend Reliability, Security & Error Hygiene Integration Suite', () =
       expect(preflightRes.headers['cache-control']).toBe('no-store');
     });
   });
+
+  describe('5. Settlement Mutex, Input Validation, Cross-Tenant Refunds & Key Mismatch Defenses', () => {
+    it('prevents double-billing when concurrent settlements use distinct idempotency keys or overlapping scopes', async () => {
+      const recordPath = '/api/v1/usage/record';
+      for (const key of ['mutex_rec_01', 'mutex_rec_02']) {
+        const recBody = { resource: 'storage_gb', units: 5, idempotencyKey: key, settleImmediately: false };
+        const recRes = await request(app)
+          .post(recordPath)
+          .set('Authorization', `Bearer ${alphaToken}`)
+          .set(signAlpha('POST', recordPath, recBody))
+          .send(recBody);
+        expect(recRes.status).toBe(201);
+      }
+
+      const balanceBefore = (await alphaModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor;
+      const txnCountBefore = await alphaModels.Transaction.countDocuments({ status: 'POSTED' });
+      const settlePath = '/api/v1/usage/aggregate-and-settle';
+
+      const payloads = [
+        { resource: 'storage_gb', idempotencyKey: 'mutex_settle_k1' },
+        { resource: 'storage_gb', idempotencyKey: 'mutex_settle_k2' },
+        { idempotencyKey: 'mutex_settle_k3' }, // overlapping tenant-wide scope
+        { idempotencyKey: 'mutex_settle_k4' }, // second overlapping tenant-wide key
+      ];
+
+      const responses = await Promise.all(
+        payloads.map((body) =>
+          request(app)
+            .post(settlePath)
+            .set('Authorization', `Bearer ${alphaToken}`)
+            .set(signAlpha('POST', settlePath, body))
+            .send(body)
+        )
+      );
+
+      const nonEmptySettlements = responses.filter((r) => r.status === 200 && r.body.settledCount > 0);
+      expect(nonEmptySettlements).toHaveLength(1);
+      for (const r of responses) {
+        expect([200, 409]).toContain(r.status);
+        if (r.status === 409) {
+          expect(r.body.error.code).toBe('CONCURRENT_SETTLEMENT_IN_PROGRESS');
+        }
+      }
+
+      // Only one POSTED settlement transaction was created across all concurrent calls
+      const txnCountAfter = await alphaModels.Transaction.countDocuments({ status: 'POSTED' });
+      expect(txnCountAfter).toBe(txnCountBefore + 1);
+
+      const expectedDebit = BigInt(nonEmptySettlements[0]!.body.totalAmountMinor);
+      const balanceAfter = (await alphaModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor;
+      expect(balanceAfter).toBe(balanceBefore - expectedDebit);
+
+      // Replaying the winning idempotency key returns the exact same transaction without charging again
+      const winningIdx = responses.findIndex((r) => r.status === 200 && r.body.settledCount > 0);
+      const replayBody = payloads[winningIdx]!;
+      const replayRes = await request(app)
+        .post(settlePath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set(signAlpha('POST', settlePath, replayBody))
+        .send(replayBody);
+      expect(replayRes.status).toBe(200);
+      expect(replayRes.body.transaction._id).toBe(nonEmptySettlements[0]!.body.transaction._id);
+      expect((await alphaModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor).toBe(balanceAfter);
+    });
+
+    it('rejects invalid billing amounts, malformed refund originalTransactionId, and negative usage inputs (400)', async () => {
+      const txPath = '/api/v1/ledger/transactions';
+      const invalidTxBodies = [
+        { type: 'charge', amountMinor: 0, currency: 'USD', resource: 'api_calls' },
+        { type: 'charge', amountMinor: -250, currency: 'USD', resource: 'api_calls' },
+        { type: 'refund', amountMinor: 100, currency: 'USD', resource: 'api_calls', originalTransactionId: 'invalid-oid' },
+      ];
+
+      for (let i = 0; i < invalidTxBodies.length; i++) {
+        const body = invalidTxBodies[i]!;
+        const res = await request(app)
+          .post(txPath)
+          .set('Authorization', `Bearer ${alphaToken}`)
+          .set('Idempotency-Key', `invalid_tx_input_${i}`)
+          .set(signAlpha('POST', txPath, body))
+          .send(body);
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+      }
+
+      const usagePath = '/api/v1/usage/record';
+      const invalidUsageRes = await request(app)
+        .post(usagePath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set(signAlpha('POST', usagePath, { resource: 'api_calls', units: -5 }))
+        .send({ resource: 'api_calls', units: -5 });
+      expect(invalidUsageRes.status).toBe(400);
+      expect(invalidUsageRes.body.error.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('prevents cross-tenant refund targeting another tenant transaction (404 ORIGINAL_TRANSACTION_NOT_FOUND)', async () => {
+      const txPath = '/api/v1/ledger/transactions';
+      const chargeBody = { type: 'charge', amountMinor: 350, currency: 'USD', resource: 'cross_tenant_refund_guard' };
+      const alphaChargeRes = await request(app)
+        .post(txPath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set('Idempotency-Key', 'alpha_charge_for_cross_refund')
+        .set(signAlpha('POST', txPath, chargeBody))
+        .send(chargeBody);
+      expect(alphaChargeRes.status).toBe(201);
+
+      const betaBalanceBefore = (await betaModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor;
+      const refundBody = {
+        type: 'refund',
+        amountMinor: 100,
+        currency: 'USD',
+        resource: 'cross_tenant_refund_guard',
+        originalTransactionId: alphaChargeRes.body._id,
+      };
+      const betaRefundRes = await request(app)
+        .post(txPath)
+        .set('Authorization', `Bearer ${betaToken}`)
+        .set('Idempotency-Key', 'beta_cross_refund_attempt')
+        .set(signBeta('POST', txPath, refundBody))
+        .send(refundBody);
+
+      expect(betaRefundRes.status).toBe(404);
+      expect(betaRefundRes.body.error.code).toBe('ORIGINAL_TRANSACTION_NOT_FOUND');
+      expect((await betaModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor).toBe(betaBalanceBefore);
+    });
+
+    it('rejects requests signed with another tenant private key or tampered body after signing (401 INVALID_SIGNATURE)', async () => {
+      const txPath = '/api/v1/ledger/transactions';
+      const balanceBefore = (await alphaModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor;
+      const body = { type: 'charge', amountMinor: 200, currency: 'USD', resource: 'sig_tamper_test' };
+
+      // 1. Signed with Beta's private key while claiming Alpha's keyId
+      const forgedHeaders = signTenantRequest({
+        privateKeyPem: betaKeys.privateKey,
+        keyId: 'key_alpha_rel',
+        method: 'POST',
+        path: txPath,
+        body: JSON.stringify(body),
+      });
+
+      const forgedRes = await request(app)
+        .post(txPath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set('Idempotency-Key', 'forged_key_sig_01')
+        .set(forgedHeaders)
+        .send(body);
+      expect(forgedRes.status).toBe(401);
+      expect(forgedRes.body.error.code).toBe('INVALID_SIGNATURE');
+
+      // 2. Signed body tampered before HTTP transmission
+      const signedOriginal = signAlpha('POST', txPath, body);
+      const tamperedBody = { ...body, amountMinor: 9999 };
+      const tamperedRes = await request(app)
+        .post(txPath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set('Idempotency-Key', 'tampered_body_sig_01')
+        .set(signedOriginal)
+        .send(tamperedBody);
+      expect(tamperedRes.status).toBe(401);
+      expect(tamperedRes.body.error.code).toBe('INVALID_SIGNATURE');
+
+      expect((await alphaModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor).toBe(balanceBefore);
+    });
+
+    it('does not leak raw database URIs or secrets from LedgerController fallback 400 errors in production', async () => {
+      const failingService = {
+        processTransaction: async () => {
+          throw new Error('Unexpected failure connecting to mongodb+srv://user:TopSecret99@cluster.mongodb.net/db');
+        },
+      } as unknown as LedgerService;
+      const isolatedController = new LedgerController(failingService, redisClient);
+
+      const testApp = express();
+      testApp.use(express.json());
+      testApp.post('/test-tx', (req, res) => {
+        req.auth = { userId: alphaUserId, orgId: alphaOrgId, role: 'ORG_ADMIN', email: 'a@b.com', familyId: 'f1' };
+        req.tenant = { org: {} as never, dbConn: alphaConn, models: alphaModels };
+        req.requestId = 'req_sanitize_400';
+        return isolatedController.createTransaction(req, res);
+      });
+
+      const origEnv = process.env.NODE_ENV;
+      try {
+        process.env.NODE_ENV = 'production';
+        const res = await request(testApp)
+          .post('/test-tx')
+          .set('Idempotency-Key', 'sanitize_400_test')
+          .send({ type: 'charge', amountMinor: 100, currency: 'USD', resource: 'api_calls' });
+
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('TRANSACTION_FAILED');
+        expect(res.body.error.message).toBe('Ledger transaction could not be processed');
+        expect(JSON.stringify(res.body)).not.toContain('TopSecret99');
+        expect(JSON.stringify(res.body)).not.toContain('mongodb+srv://');
+      } finally {
+        process.env.NODE_ENV = origEnv;
+      }
+    });
+  });
 });

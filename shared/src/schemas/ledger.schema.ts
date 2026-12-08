@@ -12,7 +12,11 @@ export const createTransactionSchema = z
     ]),
     currency: z.string().trim().length(3, 'Currency must be a 3-letter ISO code').toUpperCase(),
     resource: z.string().trim().min(1, 'Resource identifier is required').max(100),
-    originalTransactionId: z.string().optional(),
+    originalTransactionId: z
+      .string()
+      .trim()
+      .regex(/^[0-9a-fA-F]{24}$/, 'originalTransactionId must be a valid 24-character hex ObjectId')
+      .optional(),
   })
   .strict()
   .refine(

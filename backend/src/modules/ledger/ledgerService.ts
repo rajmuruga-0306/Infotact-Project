@@ -109,6 +109,10 @@ export class LedgerService {
     );
 
     const amountMinor = toBigIntMinor(input.amountMinor);
+    if (amountMinor <= 0n) {
+      await releaseDistributedLock(lockKey, lock.token, watchdog, redisClient);
+      throw new Error('INVALID_AMOUNT: Transaction amount must be greater than zero');
+    }
 
     try {
       // 4. Post-Lock Idempotency Check
@@ -278,6 +282,9 @@ export class LedgerService {
           } else if (input.type === 'refund') {
             if (!input.originalTransactionId) {
               throw new Error('MISSING_ORIGINAL_TRANSACTION: Refund requires originalTransactionId');
+            }
+            if (!Types.ObjectId.isValid(input.originalTransactionId)) {
+              throw new Error('INVALID_ORIGINAL_TRANSACTION_ID: originalTransactionId must be a valid 24-character hex ObjectId');
             }
 
             // Atomic conditional increment on original charge:
@@ -457,7 +464,10 @@ export class LedgerService {
                 failureReason: errMsg,
                 signatureKeyId,
                 createdBy: actorId,
-                originalTransactionId: input.originalTransactionId ? new Types.ObjectId(input.originalTransactionId) : undefined,
+                originalTransactionId:
+                  input.originalTransactionId && Types.ObjectId.isValid(input.originalTransactionId)
+                    ? new Types.ObjectId(input.originalTransactionId)
+                    : undefined,
                 refundedAmountMinor: 0n,
                 metadata: params.metadata,
                 updatedAt: new Date(),

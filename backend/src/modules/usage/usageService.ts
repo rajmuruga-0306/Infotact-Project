@@ -346,19 +346,66 @@ export class UsageService {
     transaction: ITransaction | null;
   }> {
     const { input, actorId, orgId, signatureKeyId, models, requestId, clientIp, redisClient = getRedisClient() } = params;
+    const expectedResource = input.resource || 'aggregated_usage_settlement';
 
-    // Acquire lock on billing settlement
-    const settleLockKey = `lock:settle:${orgId}:${input.idempotencyKey || input.resource || 'all'}`;
+    // Pre-lock idempotency fast-path if settlement is already posted and all records are billed
+    if (input.idempotencyKey) {
+      const preExisting = await models.Transaction.findOne({ idempotencyKey: `settle:${orgId}:${input.idempotencyKey}` });
+      if (preExisting && (preExisting.status === 'POSTED' || preExisting.status === 'SUCCEEDED')) {
+        if (preExisting.resource !== expectedResource) {
+          throw new Error(
+            `IDEMPOTENCY_PAYLOAD_MISMATCH: Settlement idempotency key '${input.idempotencyKey}' was previously used for resource '${preExisting.resource}', cannot reuse for '${expectedResource}'`
+          );
+        }
+        const settledRecordIds = (preExisting.metadata?.settledRecordIds as string[]) || [];
+        const stillUnbilledCount =
+          settledRecordIds.length > 0
+            ? await models.UsageRecord.countDocuments({ _id: { $in: settledRecordIds }, billed: false })
+            : 0;
+        if (stillUnbilledCount === 0) {
+          return {
+            settledCount:
+              settledRecordIds.length > 0
+                ? settledRecordIds.length
+                : await models.UsageRecord.countDocuments({ transactionId: preExisting._id }),
+            totalAmountMinor: serializeMinorUnit(preExisting.amountMinor),
+            transaction: preExisting,
+          };
+        }
+      }
+    }
+
+    // Acquire tenant-wide settlement mutex so overlapping scopes/keys cannot double-bill unbilled records
+    const settleLockKey = `lock:settle:${orgId}`;
     const settleLock = await acquireDistributedLock(settleLockKey, 30000, redisClient);
 
     if (!settleLock.acquired) {
+      if (input.idempotencyKey) {
+        const postContest = await models.Transaction.findOne({ idempotencyKey: `settle:${orgId}:${input.idempotencyKey}` });
+        if (postContest && (postContest.status === 'POSTED' || postContest.status === 'SUCCEEDED')) {
+          if (postContest.resource !== expectedResource) {
+            throw new Error(
+              `IDEMPOTENCY_PAYLOAD_MISMATCH: Settlement idempotency key '${input.idempotencyKey}' was previously used for resource '${postContest.resource}', cannot reuse for '${expectedResource}'`
+            );
+          }
+          const settledRecordIds = (postContest.metadata?.settledRecordIds as string[]) || [];
+          return {
+            settledCount:
+              settledRecordIds.length > 0
+                ? settledRecordIds.length
+                : await models.UsageRecord.countDocuments({ transactionId: postContest._id }),
+            totalAmountMinor: serializeMinorUnit(postContest.amountMinor),
+            transaction: postContest,
+          };
+        }
+      }
       throw new Error('CONCURRENT_SETTLEMENT_IN_PROGRESS: A billing settlement run is already in progress for this tenant');
     }
 
     const watchdog = startLockWatchdog(settleLock.key, settleLock.token, settleLock.ttlMs, undefined, undefined, redisClient);
 
     try {
-      // 1. Check if a settlement transaction already exists for this idempotencyKey (retry recovery)
+      // 1. Post-lock check if a settlement transaction already exists for this idempotencyKey (retry recovery)
       let existingTxn: ITransaction | null = null;
       if (input.idempotencyKey) {
         const checkKey = `settle:${orgId}:${input.idempotencyKey}`;
@@ -377,7 +424,6 @@ export class UsageService {
 
       // If an existing POSTED settlement transaction exists, validate scope & recover any unbilled records that belonged to it
       if (existingTxn && existingTxn.status === 'POSTED') {
-        const expectedResource = input.resource || 'aggregated_usage_settlement';
         if (existingTxn.resource !== expectedResource) {
           throw new Error(
             `IDEMPOTENCY_PAYLOAD_MISMATCH: Settlement idempotency key '${input.idempotencyKey}' was previously used for resource '${existingTxn.resource}', cannot reuse for '${expectedResource}'`
@@ -472,14 +518,14 @@ export class UsageService {
         // Mark records as billed with the transaction ID
         const unbilledIds = unbilledRecords.map((r) => r._id);
         await models.UsageRecord.updateMany(
-          { _id: { $in: unbilledIds } },
+          { _id: { $in: unbilledIds }, billed: false },
           { $set: { billed: true, transactionId: postedTxn._id } }
         );
       } else {
         // Mark zero-cost buffered records as billed so they are not re-aggregated repeatedly
         const unbilledIds = unbilledRecords.map((r) => r._id);
         await models.UsageRecord.updateMany(
-          { _id: { $in: unbilledIds } },
+          { _id: { $in: unbilledIds }, billed: false },
           { $set: { billed: true } }
         );
       }
