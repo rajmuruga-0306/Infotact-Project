@@ -7,6 +7,8 @@ import {
   sanitizeTenantSlug,
   validateRegistrationInputs,
   validateUsageUnits,
+  shouldRetryApiError,
+  isSessionRejectedError,
 } from '../src/utils/format.ts';
 import { normalizeReadinessPayload } from '../src/utils/health.ts';
 
@@ -74,6 +76,30 @@ describe('API Error Formatting & Client Validation Helpers', () => {
     assert.match(validateUsageUnits(0) || '', /greater than zero/);
     assert.match(validateUsageUnits(2_000_000_000) || '', /cannot exceed/);
     assert.equal(validateUsageUnits(2500), null);
+  });
+
+  it('prevents redundant retries on client/auth/network errors and detects terminal session rejection', () => {
+    // Non-retryable client & network errors
+    assert.equal(shouldRetryApiError(0, { status: 401, code: 'UNAUTHORIZED' }), false);
+    assert.equal(shouldRetryApiError(0, { status: 403, code: 'FORBIDDEN' }), false);
+    assert.equal(shouldRetryApiError(0, { status: 400, code: 'VALIDATION_ERROR' }), false);
+    assert.equal(shouldRetryApiError(0, { status: 408, code: 'REQUEST_TIMEOUT' }), false);
+    assert.equal(shouldRetryApiError(0, { status: 0, code: 'NETWORK_UNREACHABLE' }), false);
+
+    // Transient 5xx gets 1 retry max
+    assert.equal(shouldRetryApiError(0, { status: 503, code: 'SERVICE_UNAVAILABLE' }), true);
+    assert.equal(shouldRetryApiError(1, { status: 503, code: 'SERVICE_UNAVAILABLE' }), false);
+
+    // Session rejection classification
+    assert.equal(isSessionRejectedError({ status: 401, code: 'UNAUTHORIZED' }), true);
+    assert.equal(isSessionRejectedError({ status: 403, code: 'FORBIDDEN' }), true);
+    assert.equal(isSessionRejectedError({ status: 0, code: 'TOKEN_REVOKED' }), true);
+    assert.equal(isSessionRejectedError({ status: 0, code: 'NETWORK_UNREACHABLE' }), false);
+    assert.equal(isSessionRejectedError({ status: 503, code: 'AUTH_SERVICE_UNAVAILABLE' }), false);
+
+    // Friendly messages for timeout & revoked sessions
+    assert.match(formatApiError({ code: 'REQUEST_TIMEOUT', message: 'timeout' }), /timed out/i);
+    assert.match(formatApiError({ code: 'SESSION_REVOKED', message: 'revoked' }), /revoked/i);
   });
 });
 

@@ -281,6 +281,7 @@ Before exposing LedgerGuard to production traffic, verify all items below:
 
 3. **Frontend Static Build:**
    - If the frontend is hosted on a different origin from the backend API, set `VITE_API_URL` (e.g., `https://api.example.com/api/v1`) and `VITE_SOCKET_URL` (e.g., `https://api.example.com`) at build time before running `npm run build --workspace=frontend`.
+   - `frontend/src/api/apiClient.ts` enforces request timeouts (`15s` standard / `5s` readiness & refresh), single-flight cookie refresh on `401`, and smart query retry suppression (`frontend/src/utils/format.ts`) on client/auth/network failures.
    - Serve the generated `frontend/dist` directory via a CDN or static web server configured with SPA fallback to `index.html`.
 
 ---

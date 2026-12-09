@@ -31,6 +31,12 @@ export function formatDateTime(isoString: string): string {
 
 const FRIENDLY_ERROR_MESSAGES: Record<string, string> = {
   NETWORK_UNREACHABLE: 'Unable to reach the LedgerGuard backend API. Check your connection and try again.',
+  REQUEST_TIMEOUT: 'The request timed out while waiting for the LedgerGuard backend API. Please retry.',
+  AUTH_SERVICE_UNAVAILABLE: 'Authentication service is temporarily unavailable. Please try again shortly.',
+  SERVICE_UNAVAILABLE: 'A required backend security service is temporarily unavailable.',
+  SESSION_REVOKED: 'Your session has been revoked or signed out. Please sign in again.',
+  TOKEN_REVOKED: 'Your session has been revoked. Please sign in again.',
+  TOKEN_REUSE_DETECTED: 'Session terminated for security due to duplicate token reuse. Please sign in again.',
   RATE_LIMIT_EXCEEDED: 'Too many requests sent in a short window. Please wait a moment before retrying.',
   INSUFFICIENT_FUNDS: 'Available account balance and credit limit are insufficient for this charge.',
   MONTHLY_LIMIT_EXCEEDED: 'This operation exceeds the configured monthly spending limit.',
@@ -41,6 +47,60 @@ const FRIENDLY_ERROR_MESSAGES: Record<string, string> = {
   FORBIDDEN: 'Your current organization role does not permit this action.',
   CROSS_TENANT_ACCESS_FORBIDDEN: 'Cross-tenant access denied for security isolation.',
 };
+
+const NON_RETRYABLE_STATUS_CODES = new Set([400, 401, 402, 403, 404, 409, 422, 429]);
+const NON_RETRYABLE_CODES = new Set([
+  'NETWORK_UNREACHABLE',
+  'REQUEST_TIMEOUT',
+  'UNAUTHORIZED',
+  'TOKEN_REVOKED',
+  'TOKEN_REUSE_DETECTED',
+  'SESSION_REVOKED',
+  'INVALID_SIGNATURE',
+  'FORBIDDEN',
+  'CROSS_TENANT_ACCESS_FORBIDDEN',
+]);
+
+/**
+ * Determines whether a failed React Query request should be retried.
+ * Avoids repeated requests for client/auth/signature errors or unreachable backends.
+ */
+export function shouldRetryApiError(failureCount: number, error: unknown): boolean {
+  if (failureCount >= 1) {
+    return false;
+  }
+
+  if (error && typeof error === 'object') {
+    const record = error as { status?: unknown; code?: unknown };
+    if (typeof record.status === 'number' && NON_RETRYABLE_STATUS_CODES.has(record.status)) {
+      return false;
+    }
+    if (typeof record.code === 'string' && NON_RETRYABLE_CODES.has(record.code)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Identifies terminal authentication/authorization failures that should clear local session state.
+ */
+export function isSessionRejectedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const record = error as { status?: unknown; code?: unknown };
+  if (record.status === 401 || record.status === 403) {
+    return true;
+  }
+  return (
+    typeof record.code === 'string' &&
+    ['UNAUTHORIZED', 'TOKEN_REVOKED', 'TOKEN_REUSE_DETECTED', 'MISSING_REFRESH_TOKEN', 'SESSION_REVOKED'].includes(
+      record.code
+    )
+  );
+}
 
 /**
  * Converts API and network errors into concise, user-friendly feedback without exposing internals.

@@ -11,6 +11,7 @@ import {
   saveStoredKeyPair,
   TenantKeyPair,
 } from '../utils/crypto';
+import { formatApiError, isSessionRejectedError } from '../utils/format';
 import type { RegisterOrgInput, LoginInput } from '@ledgerguard/shared';
 
 export interface UserProfile {
@@ -86,14 +87,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
         }
-      } catch {
-        // Token expired or invalid
+      } catch (err: unknown) {
         if (mounted) {
-          setStoredToken(null);
-          setAccessTokenState(null);
-          setUser(null);
-          setCurrentOrg(null);
-          setOrganizations([]);
+          if (isSessionRejectedError(err)) {
+            setStoredToken(null);
+            setAccessTokenState(null);
+            setUser(null);
+            setCurrentOrg(null);
+            setOrganizations([]);
+            setError('Your session has expired. Please sign in again.');
+          } else {
+            setError(formatApiError(err, 'Unable to verify active session with backend API.'));
+          }
         }
       } finally {
         if (mounted) {
@@ -152,8 +157,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         saveStoredKeyPair(kp);
       }
       setKeyPair(kp);
-    } catch (err: any) {
-      setError(err.message || 'Login failed');
+    } catch (err: unknown) {
+      setError(formatApiError(err, 'Login failed'));
       throw err;
     } finally {
       setIsLoading(false);
@@ -187,8 +192,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           email: input.adminEmail,
           password: input.adminPassword,
         });
-      } catch (err: any) {
-        setError(err.message || 'Registration failed');
+      } catch (err: unknown) {
+        setError(formatApiError(err, 'Registration failed'));
         throw err;
       } finally {
         setIsLoading(false);
@@ -211,8 +216,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Refresh accessible orgs
         const me = await authApi.getMe();
         setOrganizations(me.organizations);
-      } catch (err: any) {
-        setError(err.message || 'Failed to switch organization');
+      } catch (err: unknown) {
+        setError(formatApiError(err, 'Failed to switch organization'));
         throw err;
       } finally {
         setIsLoading(false);

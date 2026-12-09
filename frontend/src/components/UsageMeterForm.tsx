@@ -34,6 +34,7 @@ export const UsageMeterForm: React.FC = () => {
     data: pricingData,
     isLoading: isPricingLoading,
     error: pricingError,
+    refetch: refetchPricing,
   } = useQuery({
     queryKey: ['pricingPlans', orgId],
     queryFn: usageApi.getPricingPlans,
@@ -304,9 +305,22 @@ export const UsageMeterForm: React.FC = () => {
         </div>
 
         {pricingError ? (
-          <p className="text-[11px] text-rose-400">Unable to load pricing plan tiers from backend.</p>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-rose-400">
+            <span>{formatApiError(pricingError, 'Unable to load pricing plan tiers from backend.')}</span>
+            <button
+              type="button"
+              onClick={() => refetchPricing()}
+              className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700 shrink-0"
+            >
+              Retry
+            </button>
+          </div>
         ) : isPricingLoading ? (
           <div className="h-8 rounded bg-slate-800/60 animate-pulse" />
+        ) : availablePlans.length === 0 ? (
+          <p className="text-[11px] text-slate-400">
+            No custom pricing tiers configured on backend; default resource metrics are available above.
+          </p>
         ) : preview.breakdown.length === 0 ? (
           <p className="text-[11px] text-slate-500">Enter a unit quantity above to calculate cost.</p>
         ) : (

@@ -74,46 +74,113 @@ export interface RequestOptions extends RequestInit {
   body?: any;
   skipAuth?: boolean;
   skipSignature?: boolean;
+  timeoutMs?: number;
   _isRetryAfterRefresh?: boolean;
 }
 
-let inFlightRefresh: Promise<string | null> | null = null;
+const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
+const READINESS_TIMEOUT_MS = 5000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (err: unknown) {
+    if (timedOut) {
+      throw new ApiError(
+        'REQUEST_TIMEOUT',
+        'Request timed out while waiting for the LedgerGuard backend API.',
+        408
+      );
+    }
+    throw new ApiError(
+      'NETWORK_UNREACHABLE',
+      'Unable to reach the LedgerGuard backend API. Verify the server is running and accessible.',
+      0
+    );
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+type RefreshOutcome =
+  | { status: 'ok'; accessToken: string }
+  | { status: 'unauthorized' }
+  | { status: 'network_error' };
+
+let inFlightRefresh: Promise<RefreshOutcome> | null = null;
 
 /**
  * Performs a single-flight access token refresh using the HttpOnly refresh cookie.
  * Prevents concurrent 401 responses from racing token rotation and triggering reuse detection.
+ * Distinguishes rejected sessions (401/403) from transient network or service outages.
  */
-async function refreshAccessTokenSingleFlight(): Promise<string | null> {
+async function refreshAccessTokenSingleFlight(): Promise<RefreshOutcome> {
   if (inFlightRefresh) {
     return inFlightRefresh;
   }
 
-  inFlightRefresh = (async () => {
+  inFlightRefresh = (async (): Promise<RefreshOutcome> => {
     try {
-      const response = await fetch(resolveApiUrl('/api/v1/auth/refresh'), {
-        method: 'POST',
-        headers: {
-          'X-Requested-With': 'XMLHttpRequest',
+      const response = await fetchWithTimeout(
+        resolveApiUrl('/api/v1/auth/refresh'),
+        {
+          method: 'POST',
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          credentials: 'include',
         },
-        credentials: 'include',
-      });
+        READINESS_TIMEOUT_MS
+      );
 
-      if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
         setAccessToken(null);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('lg:session-expired'));
         }
-        return null;
+        return { status: 'unauthorized' };
+      }
+
+      if (!response.ok) {
+        return { status: 'network_error' };
       }
 
       const data = (await response.json()) as { accessToken?: string };
       if (data.accessToken) {
         setAccessToken(data.accessToken);
-        return data.accessToken;
+        return { status: 'ok', accessToken: data.accessToken };
       }
-      return null;
+      return { status: 'unauthorized' };
     } catch {
-      return null;
+      return { status: 'network_error' };
     } finally {
       inFlightRefresh = null;
     }
@@ -167,22 +234,17 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     }
   }
 
-  let response: Response;
-  try {
-    response = await fetch(resolveApiUrl(path), {
+  const response = await fetchWithTimeout(
+    resolveApiUrl(path),
+    {
       ...options,
       method,
       headers,
       body: requestBody,
       credentials: 'include', // Sends HttpOnly refreshToken cookie
-    });
-  } catch {
-    throw new ApiError(
-      'NETWORK_UNREACHABLE',
-      'Unable to reach the LedgerGuard backend API. Verify the server is running and accessible.',
-      0
-    );
-  }
+    },
+    options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  );
 
   // Transparent single-flight token refresh on 401 for authenticated routes
   if (
@@ -193,9 +255,16 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     !path.startsWith('/api/v1/auth/refresh') &&
     !path.startsWith('/api/v1/auth/register-org')
   ) {
-    const newToken = await refreshAccessTokenSingleFlight();
-    if (newToken) {
+    const refreshOutcome = await refreshAccessTokenSingleFlight();
+    if (refreshOutcome.status === 'ok') {
       return apiFetch<T>(path, { ...options, _isRetryAfterRefresh: true });
+    }
+    if (refreshOutcome.status === 'network_error') {
+      throw new ApiError(
+        'NETWORK_UNREACHABLE',
+        'Unable to verify or refresh session because the backend API is temporarily unavailable.',
+        0
+      );
     }
   }
 
@@ -337,7 +406,7 @@ export const ledgerApi = {
     transaction: Transaction;
     entries: LedgerEntry[];
   }> {
-    return apiFetch(`/api/v1/ledger/transactions/${id}`);
+    return apiFetch(`/api/v1/ledger/transactions/${encodeURIComponent(id.trim())}`);
   },
 
   async createTransaction(
@@ -458,10 +527,14 @@ export const usageApi = {
 export const systemApi = {
   async getReadiness(): Promise<SystemReadiness> {
     try {
-      const response = await fetch(resolveApiUrl('/ready'), {
-        method: 'GET',
-        credentials: 'omit',
-      });
+      const response = await fetchWithTimeout(
+        resolveApiUrl('/ready'),
+        {
+          method: 'GET',
+          credentials: 'omit',
+        },
+        READINESS_TIMEOUT_MS
+      );
       const json = await response.json();
       return normalizeReadinessPayload(json, response.ok);
     } catch {
