@@ -69,7 +69,10 @@ export function createAuthenticateMiddleware(customJwtService?: JwtService, cust
           // Fail closed with controlled 503 Service Unavailable response:
           // Differentiates infrastructure failure from an invalid token
           // eslint-disable-next-line no-console
-          console.error(`[Security Fail-Closed]: Redis unreachable for family check '${payload.familyId}'`, redisErr);
+          console.error(
+            `[Security Fail-Closed]: Redis unreachable for family check '${payload.familyId}'`,
+            sanitizeErrorMessage(redisErr, 'Redis connection failure')
+          );
           res.status(503).json({
             error: {
               code: 'AUTH_SERVICE_UNAVAILABLE',

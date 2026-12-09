@@ -878,5 +878,50 @@ describe('Backend Reliability, Security & Error Hygiene Integration Suite', () =
         process.env.NODE_ENV = origEnv;
       }
     });
+
+    it('rejects strict query violations, inverted date windows, and invalid Idempotency-Key headers (400)', async () => {
+      // 1. Unexpected query field rejected on ledger transactions
+      const extraTxQueryPath = '/api/v1/ledger/transactions?page=1&evilAdmin=true';
+      const extraTxRes = await request(app)
+        .get(extraTxQueryPath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set(signAlpha('GET', extraTxQueryPath));
+      expect(extraTxRes.status).toBe(400);
+      expect(extraTxRes.body.error.code).toBe('VALIDATION_ERROR');
+
+      // 2. Inverted date range rejected on usage records
+      const invertedDatesPath =
+        '/api/v1/usage/records?startDate=2026-12-10T00:00:00.000Z&endDate=2026-12-01T00:00:00.000Z';
+      const invertedRes = await request(app)
+        .get(invertedDatesPath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set(signAlpha('GET', invertedDatesPath));
+      expect(invertedRes.status).toBe(400);
+      expect(invertedRes.body.error.code).toBe('VALIDATION_ERROR');
+
+      // 3. Control characters / oversized Idempotency-Key header rejected cleanly
+      const txPath = '/api/v1/ledger/transactions';
+      const txBody = { type: 'charge', amountMinor: 100, currency: 'USD', resource: 'api_calls' };
+      const oversizedKey = 'k'.repeat(150);
+      const resOversized = await request(app)
+        .post(txPath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set('Idempotency-Key', oversizedKey)
+        .set(signAlpha('POST', txPath, txBody))
+        .send(txBody);
+      expect(resOversized.status).toBe(400);
+      expect(resOversized.body.error.code).toBe('VALIDATION_ERROR');
+
+      const usagePath = '/api/v1/usage/record';
+      const usageBody = { resource: 'api_calls', units: 10 };
+      const resUsageBadKey = await request(app)
+        .post(usagePath)
+        .set('Authorization', `Bearer ${alphaToken}`)
+        .set('Idempotency-Key', 'x'.repeat(140))
+        .set(signAlpha('POST', usagePath, usageBody))
+        .send(usageBody);
+      expect(resUsageBadKey.status).toBe(400);
+      expect(resUsageBadKey.body.error.code).toBe('VALIDATION_ERROR');
+    });
   });
 });

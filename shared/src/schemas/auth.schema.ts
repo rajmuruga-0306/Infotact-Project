@@ -53,6 +53,14 @@ export const refreshTokenSchema = z
 
 export type RefreshTokenInput = z.infer<typeof refreshTokenSchema>;
 
+export const refreshBodySchema = z
+  .object({
+    refreshToken: z.string().trim().min(1, 'Refresh token must be non-empty').max(2048, 'Refresh token exceeds maximum length').optional(),
+  })
+  .strict();
+
+export type RefreshBodyInput = z.infer<typeof refreshBodySchema>;
+
 export const switchOrgSchema = z
   .object({
     targetOrgId: z

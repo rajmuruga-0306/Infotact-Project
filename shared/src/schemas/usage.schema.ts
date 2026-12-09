@@ -43,33 +43,47 @@ export const aggregateAndSettleSchema = z
 
 export type AggregateAndSettleInput = z.infer<typeof aggregateAndSettleSchema>;
 
-export const usageRecordsQuerySchema = z.object({
-  page: z.coerce.number().int().positive().default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  resource: z.string().optional(),
-  billed: z
-    .enum(['true', 'false'])
-    .transform((val) => val === 'true')
-    .optional(),
-  startDate: z.string().datetime().optional(),
-  endDate: z.string().datetime().optional(),
-});
+export const usageRecordsQuerySchema = z
+  .object({
+    page: z.coerce.number().int().positive().default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    resource: z.string().trim().min(1).max(100).optional(),
+    billed: z
+      .enum(['true', 'false'])
+      .transform((val) => val === 'true')
+      .optional(),
+    startDate: z.string().datetime().optional(),
+    endDate: z.string().datetime().optional(),
+  })
+  .strict()
+  .refine(
+    (q) => !q.startDate || !q.endDate || new Date(q.startDate).getTime() <= new Date(q.endDate).getTime(),
+    { message: 'startDate must be before or equal to endDate', path: ['startDate'] }
+  );
 
 export type UsageRecordsQueryInput = z.infer<typeof usageRecordsQuerySchema>;
 
-export const analyticsQuerySchema = z.object({
-  range: z.enum(['7d', '30d', '12m']).default('30d'),
-});
+export const analyticsQuerySchema = z
+  .object({
+    range: z.enum(['7d', '30d', '12m']).default('30d'),
+  })
+  .strict();
 
 export type AnalyticsQueryInput = z.infer<typeof analyticsQuerySchema>;
 
-export const auditLogQuerySchema = z.object({
-  page: z.coerce.number().int().positive().default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  action: z.string().optional(),
-  outcome: z.enum(['SUCCESS', 'FAILURE', 'BLOCKED']).optional(),
-  startDate: z.string().datetime().optional(),
-  endDate: z.string().datetime().optional(),
-});
+export const auditLogQuerySchema = z
+  .object({
+    page: z.coerce.number().int().positive().default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    action: z.string().trim().min(1).max(100).optional(),
+    outcome: z.enum(['SUCCESS', 'FAILURE', 'BLOCKED']).optional(),
+    startDate: z.string().datetime().optional(),
+    endDate: z.string().datetime().optional(),
+  })
+  .strict()
+  .refine(
+    (q) => !q.startDate || !q.endDate || new Date(q.startDate).getTime() <= new Date(q.endDate).getTime(),
+    { message: 'startDate must be before or equal to endDate', path: ['startDate'] }
+  );
 
 export type AuditLogQueryInput = z.infer<typeof auditLogQuerySchema>;

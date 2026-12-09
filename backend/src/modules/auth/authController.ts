@@ -53,8 +53,10 @@ export class AuthController {
 
       res.status(200).json(responseBody);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Login failed';
-      const isAuthError = message.includes('INVALID_CREDENTIALS') || message.includes('USER_INACTIVE');
+      const rawMessage = err instanceof Error ? err.message : 'Login failed';
+      const isAuthError = rawMessage.includes('INVALID_CREDENTIALS') || rawMessage.includes('USER_INACTIVE');
+      const safeFallback = isAuthError ? 'Invalid email or password' : 'Login failed';
+      const message = sanitizeErrorMessage(rawMessage, safeFallback);
 
       res.status(isAuthError ? 401 : 400).json({
         error: {
@@ -70,14 +72,16 @@ export class AuthController {
     const requestId = req.requestId || 'unknown';
     const clientIp = req.ip || '127.0.0.1';
 
-    // Extract refresh token from HttpOnly cookie or fallback request body
-    const refreshToken = (req.cookies as Record<string, string> | undefined)?.refreshToken || req.body?.refreshToken;
+    // Extract refresh token from HttpOnly cookie or validated fallback request body
+    const cookieToken = (req.cookies as Record<string, unknown> | undefined)?.refreshToken;
+    const rawToken = cookieToken ?? (req.body as Record<string, unknown> | undefined)?.refreshToken;
+    const refreshToken = typeof rawToken === 'string' ? rawToken.trim() : '';
 
-    if (!refreshToken) {
+    if (!refreshToken || refreshToken.length > 2048) {
       res.status(401).json({
         error: {
           code: 'MISSING_REFRESH_TOKEN',
-          message: 'Refresh token cookie or body payload is required',
+          message: 'Valid refresh token cookie or body payload is required',
           requestId,
         },
       });
@@ -92,13 +96,16 @@ export class AuthController {
 
       res.status(200).json(responseBody);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Token refresh failed';
+      const rawMessage = err instanceof Error ? err.message : 'Token refresh failed';
+      const isReuse = rawMessage.includes('REUSE_DETECTED');
+      const safeFallback = isReuse ? 'Session terminated due to token reuse detection' : 'Token refresh failed';
+      const message = sanitizeErrorMessage(rawMessage, safeFallback);
       // Clear compromised/invalid cookie with matching environment attributes
       res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
 
       res.status(401).json({
         error: {
-          code: message.includes('REUSE_DETECTED') ? 'TOKEN_REUSE_DETECTED' : 'UNAUTHORIZED',
+          code: isReuse ? 'TOKEN_REUSE_DETECTED' : 'UNAUTHORIZED',
           message,
           requestId,
         },
@@ -110,10 +117,20 @@ export class AuthController {
     const requestId = req.requestId || 'unknown';
     const clientIp = req.ip || '127.0.0.1';
     const familyId = req.auth?.familyId;
-    const refreshToken = (req.cookies as Record<string, string> | undefined)?.refreshToken || req.body?.refreshToken;
+    const rawCookie = (req.cookies as Record<string, unknown> | undefined)?.refreshToken;
+    const rawBodyToken = (req.body as Record<string, unknown> | undefined)?.refreshToken;
+    const refreshToken =
+      typeof rawCookie === 'string' ? rawCookie : typeof rawBodyToken === 'string' ? rawBodyToken : undefined;
 
     if (familyId) {
-      await this.service.logout(familyId, clientIp, requestId, refreshToken);
+      try {
+        await this.service.logout(familyId, clientIp, requestId, refreshToken);
+      } catch (err: unknown) {
+        if (process.env.NODE_ENV !== 'test') {
+          // eslint-disable-next-line no-console
+          console.warn('[Auth Logout Revocation Warning]:', sanitizeErrorMessage(err, 'Session revocation failed'));
+        }
+      }
     }
 
     // Clear refresh token cookie on client with matching environment attributes
@@ -150,8 +167,12 @@ export class AuthController {
 
       res.status(200).json(responseBody);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to switch organization';
-      const isForbidden = message.includes('FORBIDDEN');
+      const rawMessage = err instanceof Error ? err.message : 'Failed to switch organization';
+      const isForbidden = rawMessage.includes('FORBIDDEN');
+      const safeFallback = isForbidden
+        ? 'You do not have active membership in the target organization'
+        : 'Failed to switch organization';
+      const message = sanitizeErrorMessage(rawMessage, safeFallback);
 
       res.status(isForbidden ? 403 : 400).json({
         error: {
@@ -177,7 +198,7 @@ export class AuthController {
       const result = await this.service.getMe(req.auth.userId, req.auth.orgId);
       res.status(200).json(result);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to retrieve profile';
+      const message = sanitizeErrorMessage(err, 'Failed to retrieve profile');
       res.status(404).json({
         error: { code: 'NOT_FOUND', message, requestId },
       });

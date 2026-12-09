@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   registerOrgSchema,
   loginSchema,
+  refreshBodySchema,
   switchOrgSchema,
 } from '@ledgerguard/shared';
 import { AuthController } from './authController.js';
@@ -44,6 +45,7 @@ export function createAuthRouter(
   router.post(
     '/refresh',
     csrfProtect,
+    validateRequest({ body: refreshBodySchema }),
     (req, res) => getController().refresh(req, res)
   );
 

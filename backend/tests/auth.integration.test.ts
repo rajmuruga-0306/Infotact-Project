@@ -484,5 +484,89 @@ describe('Authentication Module & Multi-Tenancy Integration Tests', () => {
       expect(badSwitch.status).toBe(400);
       expect(badSwitch.body.error.code).toBe('VALIDATION_ERROR');
     });
+
+    it('rejects non-string or unexpected payload fields on /refresh (400 VALIDATION_ERROR)', async () => {
+      const nosqlInjectionAttempt = await request(app)
+        .post('/api/v1/auth/refresh')
+        .set('X-Requested-With', 'XMLHttpRequest')
+        .send({ refreshToken: { $ne: null } });
+      expect(nosqlInjectionAttempt.status).toBe(400);
+      expect(nosqlInjectionAttempt.body.error.code).toBe('VALIDATION_ERROR');
+
+      const unexpectedFieldAttempt = await request(app)
+        .post('/api/v1/auth/refresh')
+        .set('X-Requested-With', 'XMLHttpRequest')
+        .send({ extraAdminFlag: true });
+      expect(unexpectedFieldAttempt.status).toBe(400);
+      expect(unexpectedFieldAttempt.body.error.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('sanitizes internal error URIs across auth endpoints in production and handles logout Redis outage gracefully', async () => {
+      const secretMsg = 'Failure at mongodb+srv://root:SecretPass123@cluster.mongodb.net/auth';
+      const failingService = {
+        login: async () => {
+          throw new Error(secretMsg);
+        },
+        refresh: async () => {
+          throw new Error('Redis failure at rediss://default:RedisSecret123@redis.example.com:6379');
+        },
+        switchOrg: async () => {
+          throw new Error(secretMsg);
+        },
+        getMe: async () => {
+          throw new Error(secretMsg);
+        },
+        logout: async () => {
+          throw new Error('Redis unavailable during logout');
+        },
+      } as unknown as AuthService;
+
+      const isolatedController = new AuthController(failingService);
+      const testApp = express();
+      testApp.use(express.json());
+      testApp.use(cookieParser());
+      testApp.post('/login', isolatedController.login);
+      testApp.post('/refresh', isolatedController.refresh);
+      testApp.post('/switch-org', (req, res) => {
+        req.auth = { userId: 'u1', orgId: 'o1', role: 'ORG_ADMIN', email: 'a@b.com', familyId: 'f1' };
+        return isolatedController.switchOrg(req, res);
+      });
+      testApp.get('/me', (req, res) => {
+        req.auth = { userId: 'u1', orgId: 'o1', role: 'ORG_ADMIN', email: 'a@b.com', familyId: 'f1' };
+        return isolatedController.getMe(req, res);
+      });
+      testApp.post('/logout', (req, res) => {
+        req.auth = { userId: 'u1', orgId: 'o1', role: 'ORG_ADMIN', email: 'a@b.com', familyId: 'f1' };
+        return isolatedController.logout(req, res);
+      });
+
+      const origEnv = process.env.NODE_ENV;
+      try {
+        process.env.NODE_ENV = 'production';
+
+        const rLogin = await request(testApp).post('/login').send({ email: 'a@b.com', password: 'pw' });
+        expect(rLogin.status).toBe(400);
+        expect(JSON.stringify(rLogin.body)).not.toContain('SecretPass123');
+        expect(rLogin.body.error.message).toBe('Login failed');
+
+        const rRefresh = await request(testApp).post('/refresh').send({ refreshToken: 'token_1234567890123456' });
+        expect(rRefresh.status).toBe(401);
+        expect(JSON.stringify(rRefresh.body)).not.toContain('RedisSecret123');
+        expect(rRefresh.body.error.message).toBe('Token refresh failed');
+
+        const rSwitch = await request(testApp).post('/switch-org').send({ targetOrgId: '507f1f77bcf86cd799439011' });
+        expect(rSwitch.status).toBe(400);
+        expect(JSON.stringify(rSwitch.body)).not.toContain('SecretPass123');
+
+        const rMe = await request(testApp).get('/me');
+        expect(rMe.status).toBe(404);
+        expect(JSON.stringify(rMe.body)).not.toContain('SecretPass123');
+
+        const rLogout = await request(testApp).post('/logout');
+        expect(rLogout.status).toBe(200);
+      } finally {
+        process.env.NODE_ENV = origEnv;
+      }
+    });
   });
 });

@@ -19,11 +19,27 @@ export class UsageController {
     private readonly redisClient: Redis = getRedisClient()
   ) {}
 
+  private extractHeaderIdempotencyKey(req: Request): string | undefined {
+    const raw = req.headers['idempotency-key'] ?? req.headers['x-idempotency-key'];
+    if (raw === undefined) return undefined;
+    if (typeof raw !== 'string') {
+      throw new Error('INVALID_IDEMPOTENCY_KEY: Idempotency-Key header must be a single string');
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 128 || /[\x00-\x1F\x7F]/.test(trimmed)) {
+      throw new Error(
+        'INVALID_IDEMPOTENCY_KEY: Idempotency-Key header must be 1-128 printable characters without control characters'
+      );
+    }
+    return trimmed;
+  }
+
   /**
    * POST /api/v1/usage/record
    * Ingests a single usage record, computes tiered pricing, and optionally settles immediately into the ledger.
    */
   recordUsage = async (req: Request, res: Response): Promise<void> => {
+    const requestId = req.requestId || 'unknown';
     try {
       const input = recordUsageSchema.parse(req.body);
 
@@ -32,6 +48,7 @@ export class UsageController {
           error: {
             code: 'TENANT_CONTEXT_MISSING',
             message: 'Tenant context was not initialized for this request',
+            requestId,
           },
         });
         return;
@@ -41,8 +58,7 @@ export class UsageController {
       const orgId = req.auth?.orgId || req.tenant.org._id.toString();
       const signatureKeyId = (req.headers['x-key-id'] as string) || req.tenant.org.keyId;
       const clientIp = req.ip || '127.0.0.1';
-      const requestId = req.requestId || 'unknown';
-      const headerIdempotencyKey = (req.headers['idempotency-key'] as string) || (req.headers['x-idempotency-key'] as string);
+      const headerIdempotencyKey = this.extractHeaderIdempotencyKey(req);
       const idempotencyKey = input.idempotencyKey || headerIdempotencyKey;
       const effectiveInput = idempotencyKey ? { ...input, idempotencyKey } : input;
       const simulateFailureHeader = req.headers['x-simulate-failure'] as string | undefined;
@@ -78,6 +94,7 @@ export class UsageController {
           error: {
             code: 'TENANT_CONTEXT_MISSING',
             message: 'Tenant context was not initialized for this request',
+            requestId: req.requestId || 'unknown',
           },
         });
         return;
@@ -115,11 +132,10 @@ export class UsageController {
   aggregateAndSettle = async (req: Request, res: Response): Promise<void> => {
     try {
       const input = aggregateAndSettleSchema.parse(req.body);
+      const headerIdempotencyKey = this.extractHeaderIdempotencyKey(req);
 
-      const headerIdempotencyKey =
-        (req.headers['idempotency-key'] as string) || (req.headers['x-idempotency-key'] as string);
       if (headerIdempotencyKey && !input.idempotencyKey) {
-        input.idempotencyKey = headerIdempotencyKey.trim();
+        input.idempotencyKey = headerIdempotencyKey;
       }
 
       if (!req.tenant) {
@@ -127,6 +143,7 @@ export class UsageController {
           error: {
             code: 'TENANT_CONTEXT_MISSING',
             message: 'Tenant context was not initialized for this request',
+            requestId: req.requestId || 'unknown',
           },
         });
         return;
@@ -168,6 +185,7 @@ export class UsageController {
           error: {
             code: 'TENANT_CONTEXT_MISSING',
             message: 'Tenant context was not initialized for this request',
+            requestId: req.requestId || 'unknown',
           },
         });
         return;
@@ -193,6 +211,7 @@ export class UsageController {
           error: {
             code: 'TENANT_CONTEXT_MISSING',
             message: 'Tenant context was not initialized for this request',
+            requestId: req.requestId || 'unknown',
           },
         });
         return;
@@ -231,6 +250,7 @@ export class UsageController {
           error: {
             code: 'TENANT_CONTEXT_MISSING',
             message: 'Tenant context was not initialized for this request',
+            requestId: req.requestId || 'unknown',
           },
         });
         return;
@@ -247,11 +267,15 @@ export class UsageController {
     const requestId = req.requestId || 'unknown';
 
     if (err instanceof ZodError) {
+      const issues = err.issues.map((i) => ({
+        field: i.path.join('.'),
+        message: i.message,
+      }));
       res.status(400).json({
         error: {
           code: 'VALIDATION_ERROR',
-          message: 'Invalid request payload or query parameters',
-          details: err.errors,
+          message: issues.map((i) => `${i.field || 'input'}: ${i.message}`).join('; ') || 'Invalid request payload or query parameters',
+          details: issues,
           requestId,
         },
       });
@@ -259,6 +283,17 @@ export class UsageController {
     }
 
     const message = err instanceof Error ? err.message : String(err);
+
+    if (message.startsWith('INVALID_IDEMPOTENCY_KEY')) {
+      res.status(400).json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message,
+          requestId,
+        },
+      });
+      return;
+    }
 
     if (message.startsWith('INSUFFICIENT_FUNDS')) {
       res.status(402).json({
@@ -341,7 +376,7 @@ export class UsageController {
       res.status(409).json({
         error: {
           code: 'IDEMPOTENCY_PAYLOAD_MISMATCH',
-          message,
+          message: sanitizeErrorMessage(message, 'Idempotency key conflict with different request parameters'),
           requestId,
         },
       });

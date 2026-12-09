@@ -4,6 +4,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Redis } from 'ioredis';
 import { getRedisClient } from './client.js';
+import { sanitizeErrorMessage } from '../utils/sanitizeError.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -100,7 +101,10 @@ export function startLockWatchdog(
       watchdog.isLost = true;
       clearInterval(timerId);
       // eslint-disable-next-line no-console
-      console.error(`[LockWatchdog]: Failed to renew lease for key '${key}' due to Redis error:`, err);
+      console.error(
+        `[LockWatchdog]: Failed to renew lease for key '${key}' due to Redis error:`,
+        sanitizeErrorMessage(err, 'Redis connection error')
+      );
       onLost?.();
     }
   }, intervalMs);

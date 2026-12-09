@@ -34,13 +34,19 @@ export const createTransactionSchema = z
 
 export type CreateTransactionInput = z.infer<typeof createTransactionSchema>;
 
-export const transactionQuerySchema = z.object({
-  page: z.coerce.number().int().positive().default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  status: z.enum(['PENDING', 'POSTED', 'SUCCEEDED', 'FAILED', 'ROLLED_BACK']).optional(),
-  type: z.enum(['charge', 'refund']).optional(),
-  startDate: z.string().datetime().optional(),
-  endDate: z.string().datetime().optional(),
-});
+export const transactionQuerySchema = z
+  .object({
+    page: z.coerce.number().int().positive().default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    status: z.enum(['PENDING', 'POSTED', 'SUCCEEDED', 'FAILED', 'ROLLED_BACK']).optional(),
+    type: z.enum(['charge', 'refund']).optional(),
+    startDate: z.string().datetime().optional(),
+    endDate: z.string().datetime().optional(),
+  })
+  .strict()
+  .refine(
+    (q) => !q.startDate || !q.endDate || new Date(q.startDate).getTime() <= new Date(q.endDate).getTime(),
+    { message: 'startDate must be before or equal to endDate', path: ['startDate'] }
+  );
 
 export type TransactionQueryInput = z.infer<typeof transactionQuerySchema>;

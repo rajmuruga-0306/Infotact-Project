@@ -26,12 +26,23 @@ export class LedgerController {
       return;
     }
 
-    const idempotencyKey =
-      (req.headers['idempotency-key'] as string) || (req.headers['x-idempotency-key'] as string);
+    const rawIdemHeader = req.headers['idempotency-key'] ?? req.headers['x-idempotency-key'];
+    const idempotencyKey = typeof rawIdemHeader === 'string' ? rawIdemHeader.trim() : '';
 
-    if (!idempotencyKey || !idempotencyKey.trim()) {
+    if (!idempotencyKey) {
       res.status(400).json({
         error: { code: 'IDEMPOTENCY_KEY_REQUIRED', message: 'Idempotency-Key header is required', requestId },
+      });
+      return;
+    }
+
+    if (idempotencyKey.length > 128 || /[\x00-\x1F\x7F]/.test(idempotencyKey)) {
+      res.status(400).json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Idempotency-Key header must be 1-128 printable characters without control characters',
+          requestId,
+        },
       });
       return;
     }
@@ -148,7 +159,11 @@ export class LedgerController {
     const queryParse = transactionQuerySchema.safeParse(req.query);
     if (!queryParse.success) {
       res.status(400).json({
-        error: { code: 'VALIDATION_ERROR', message: queryParse.error.message, requestId },
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: queryParse.error.issues.map((i) => `${i.path.join('.') || 'query'}: ${i.message}`).join('; '),
+          requestId,
+        },
       });
       return;
     }

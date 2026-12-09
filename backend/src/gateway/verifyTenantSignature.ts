@@ -3,6 +3,7 @@ import { createHash, createSign, createVerify, randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
 import { getRedisClient } from '../redis/client.js';
 import { broadcastSecurityAlert } from '../websocket/index.js';
+import { sanitizeErrorMessage } from '../utils/sanitizeError.js';
 
 export interface TenantSignatureHeaders {
   signature: string;
@@ -267,7 +268,7 @@ export function createVerifyTenantSignatureMiddleware(options: VerifyTenantSigna
     } catch (err: unknown) {
       // Fail closed if Redis is unreachable
       // eslint-disable-next-line no-console
-      console.error('[Security Fail-Closed]: Redis unreachable for nonce check', err);
+      console.error('[Security Fail-Closed]: Redis unreachable for nonce check', sanitizeErrorMessage(err, 'Redis connection failure'));
       res.status(503).json({
         error: {
           code: 'SERVICE_UNAVAILABLE',
