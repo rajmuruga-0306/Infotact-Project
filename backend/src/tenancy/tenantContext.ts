@@ -166,7 +166,7 @@ export function createTenantContextMiddleware(options: TenantContextMiddlewareOp
       next();
     } catch (err: unknown) {
       // eslint-disable-next-line no-console
-      console.error(`[TenantContext Error for org '${orgId}']`, err);
+      console.error(`[TenantContext Error for org '${orgId}']`, sanitizeErrorMessage(err, 'Tenant connection failure'));
       res.status(500).json({
         error: {
           code: 'TENANT_CONNECTION_ERROR',

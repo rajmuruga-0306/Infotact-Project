@@ -109,17 +109,34 @@ export function createVerifyTenantSignatureMiddleware(options: VerifyTenantSigna
     const requestId = req.requestId || 'unknown';
     const redis = options.redisClient || getRedisClient();
 
-    // 1. Extract and sanitize signature headers
-    const signature = req.headers['x-signature'] as string | undefined;
-    const keyId = req.headers['x-key-id'] as string | undefined;
-    const timestampStr = req.headers['x-timestamp'] as string | undefined;
-    const nonce = req.headers['x-nonce'] as string | undefined;
+    // 1. Extract and sanitize signature headers (guard against duplicate array headers)
+    const rawSignature = req.headers['x-signature'];
+    const rawKeyId = req.headers['x-key-id'];
+    const rawTimestamp = req.headers['x-timestamp'];
+    const rawNonce = req.headers['x-nonce'];
 
     if (
-      !signature ||
-      !keyId ||
-      !timestampStr ||
-      !nonce ||
+      typeof rawSignature !== 'string' ||
+      typeof rawKeyId !== 'string' ||
+      typeof rawTimestamp !== 'string' ||
+      typeof rawNonce !== 'string'
+    ) {
+      res.status(401).json({
+        error: {
+          code: 'MISSING_SIGNATURE_HEADERS',
+          message: 'Missing or duplicate signature headers: X-Signature, X-Key-Id, X-Timestamp, X-Nonce',
+          requestId,
+        },
+      });
+      return;
+    }
+
+    const signature = rawSignature;
+    const keyId = rawKeyId;
+    const timestampStr = rawTimestamp;
+    const nonce = rawNonce;
+
+    if (
       signature.trim() === '' ||
       keyId.trim() === '' ||
       timestampStr.trim() === '' ||
@@ -148,13 +165,13 @@ export function createVerifyTenantSignatureMiddleware(options: VerifyTenantSigna
       return;
     }
 
-    // 1c. Validate nonce format and length constraints
+    // 1c. Validate nonce format, length constraints, and reject whitespace characters
     const cleanNonce = nonce.trim();
-    if (cleanNonce.length < 8 || cleanNonce.length > 128) {
+    if (nonce !== cleanNonce || /\s/.test(cleanNonce) || cleanNonce.length < 8 || cleanNonce.length > 128) {
       res.status(401).json({
         error: {
           code: 'INVALID_NONCE',
-          message: 'X-Nonce header must be between 8 and 128 characters',
+          message: 'X-Nonce header must be 8-128 non-whitespace characters',
           requestId,
         },
       });
