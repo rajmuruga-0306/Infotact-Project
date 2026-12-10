@@ -128,7 +128,11 @@ export default function App() {
                 <span>
                   {readiness.status === 'unreachable'
                     ? 'Backend API is currently unreachable. Real-time billing updates may be delayed.'
-                    : `System degraded — MongoDB: ${readiness.checks.mongodb}, Redis: ${readiness.checks.redis}.`}
+                    : readiness.status === 'shutting_down'
+                    ? 'Backend API is draining active connections for maintenance or restart.'
+                    : `System degraded — MongoDB: ${readiness.checks.mongodb}, Redis: ${readiness.checks.redis}${
+                        readiness.degradedReasons?.length ? ` (${readiness.degradedReasons.join(', ')})` : ''
+                      }.`}
                 </span>
               </div>
               <button

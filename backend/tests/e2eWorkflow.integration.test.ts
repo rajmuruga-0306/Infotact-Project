@@ -20,6 +20,7 @@ describe('Full End-to-End Application Workflow Integration Tests', () => {
   let getTenantModels: typeof import('../src/models/tenant/index.js').getTenantModels;
   let setRedisClientFn: typeof import('../src/redis/client.js').setRedisClient;
   let setControlDbFn: typeof import('../src/models/control/index.js').setControlDbConnection;
+  let setServerShuttingDownFn: typeof import('../src/app.js').setServerShuttingDown;
 
   const gatewayKeys = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -95,6 +96,7 @@ describe('Full End-to-End Application Workflow Integration Tests', () => {
 
     const appModule = await import('../src/app.js');
     app = appModule.app;
+    setServerShuttingDownFn = appModule.setServerShuttingDown;
   }, 60000);
 
   afterAll(async () => {
@@ -408,7 +410,20 @@ describe('Full End-to-End Application Workflow Integration Tests', () => {
       expect(readyRes.status).toBe(503);
       expect(readyRes.body.status).toBe('degraded');
       expect(readyRes.body.checks.redis).toBe('unavailable');
+      expect(readyRes.body.degradedReasons).toContain('redis_unavailable');
+
+      const healthRes = await request(app).get('/health');
+      expect(healthRes.status).toBe(200);
+      expect(typeof healthRes.body.demoMode).toBe('boolean');
+      expect(typeof healthRes.body.nodeVersion).toBe('string');
+
+      setServerShuttingDownFn(true);
+      const drainRes = await request(app).get('/ready');
+      expect(drainRes.status).toBe(503);
+      expect(drainRes.body.status).toBe('shutting_down');
+      expect(drainRes.body.degradedReasons).toContain('server_shutting_down');
     } finally {
+      setServerShuttingDownFn(false);
       setRedisClientFn(redisClient);
       brokenRedis.disconnect();
     }

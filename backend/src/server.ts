@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { app } from './app.js';
+import { app, setServerShuttingDown } from './app.js';
 import { env } from './config/env.js';
 import { initSocketServer, getSocketServer } from './websocket/index.js';
 import { connectControlDb, closeControlDbConnection } from './models/control/db.js';
@@ -39,9 +39,10 @@ async function bootstrap(): Promise<void> {
   const handleShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    setServerShuttingDown(true);
 
     // eslint-disable-next-line no-console
-    console.log(`[LedgerGuard] Received ${signal}. Closing HTTP server and backing connections...`);
+    console.log(`[LedgerGuard] Received ${signal}. Marking /ready shutting_down and closing backing connections...`);
 
     const forceTimer = setTimeout(() => {
       // eslint-disable-next-line no-console
@@ -56,15 +57,22 @@ async function bootstrap(): Promise<void> {
         await new Promise<void>((resolve) => io.close(() => resolve()));
       }
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      await tenantConnectionManager.closeAll();
-      await closeControlDbConnection();
-      await closeRedisClient();
+      const results = await Promise.allSettled([
+        tenantConnectionManager.closeAll(),
+        closeControlDbConnection(),
+        closeRedisClient(),
+      ]);
+      const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (rejected.length > 0) {
+        // eslint-disable-next-line no-console
+        console.error('[LedgerGuard] Non-fatal errors during connection drain:', rejected.length);
+      }
       // eslint-disable-next-line no-console
       console.log('[LedgerGuard] Graceful shutdown completed.');
-      process.exit(0);
+      process.exit(rejected.length > 0 ? 1 : 0);
     } catch (err: unknown) {
       // eslint-disable-next-line no-console
-      console.error('[LedgerGuard] Error during shutdown:', err instanceof Error ? err.message : err);
+      console.error('[LedgerGuard] Error during shutdown:', err instanceof Error ? err.message : 'Shutdown failure');
       process.exit(1);
     }
   };

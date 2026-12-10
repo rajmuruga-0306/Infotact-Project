@@ -1,6 +1,7 @@
 import mongoose, { Connection } from 'mongoose';
 import { env } from '../config/env.js';
 import { getTenantModels, TenantModels } from '../models/tenant/index.js';
+import { sanitizeErrorMessage } from '../utils/sanitizeError.js';
 
 export interface TenantOrgInfo {
   _id: string | { toString(): string };
@@ -40,7 +41,7 @@ export class TenantConnectionManager {
     this.reaperInterval = setInterval(() => {
       this.reapIdleConnections().catch((err) => {
         // eslint-disable-next-line no-console
-        console.error('[TenantConnectionManager Reaper Error]:', err);
+        console.error('[TenantConnectionManager Reaper Error]:', sanitizeErrorMessage(err, 'Reaper failure'));
       });
     }, 60000);
 
@@ -263,7 +264,7 @@ export class TenantConnectionManager {
 
     const closePromises = Array.from(this.pool.values()).map((entry) => entry.conn.close());
     this.pool.clear();
-    await Promise.all(closePromises);
+    await Promise.allSettled(closePromises);
   }
 }
 

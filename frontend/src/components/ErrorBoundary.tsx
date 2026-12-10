@@ -6,6 +6,17 @@ interface ErrorBoundaryState {
   message: string;
 }
 
+function sanitizeBoundaryMessage(raw: string | undefined): string {
+  if (!raw || !raw.trim()) {
+    return 'An unexpected rendering error occurred.';
+  }
+  return raw
+    .replace(/mongodb(\+srv)?:\/\/[^\s'"]+/gi, 'mongodb://[REDACTED]')
+    .replace(/rediss?:\/\/[^\s'"]+/gi, 'redis://[REDACTED]')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]')
+    .slice(0, 240);
+}
+
 export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, ErrorBoundaryState> {
   constructor(props: { children: React.ReactNode }) {
     super(props);
@@ -15,7 +26,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
-      message: error?.message || 'An unexpected rendering error occurred.',
+      message: sanitizeBoundaryMessage(error?.message),
     };
   }
 

@@ -127,12 +127,25 @@ describe('System Health & Readiness Normalization', () => {
     const degraded = normalizeReadinessPayload(
       {
         status: 'degraded',
+        degradedReasons: ['redis_unavailable'],
         checks: { mongodb: 'ok', redis: 'unavailable' },
       },
       false
     );
     assert.equal(degraded.status, 'degraded');
     assert.equal(degraded.checks.redis, 'unavailable');
+    assert.deepEqual(degraded.degradedReasons, ['redis_unavailable']);
+
+    const draining = normalizeReadinessPayload(
+      {
+        status: 'shutting_down',
+        degradedReasons: ['server_shutting_down'],
+        checks: { mongodb: 'ok', redis: 'ok' },
+      },
+      false
+    );
+    assert.equal(draining.status, 'shutting_down');
+    assert.deepEqual(draining.degradedReasons, ['server_shutting_down']);
 
     const unreachable = normalizeReadinessPayload(null, false);
     assert.equal(unreachable.status, 'unreachable');

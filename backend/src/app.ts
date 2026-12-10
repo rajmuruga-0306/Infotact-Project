@@ -102,6 +102,16 @@ app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/ledger', generalRateLimiter, ledgerRouter);
 app.use('/api/v1/usage', generalRateLimiter, usageRouter);
 
+let serverShuttingDown = false;
+
+export function setServerShuttingDown(value: boolean): void {
+  serverShuttingDown = value;
+}
+
+export function isServerShuttingDown(): boolean {
+  return serverShuttingDown;
+}
+
 // Basic liveness health check route
 app.get('/health', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -109,6 +119,8 @@ app.get('/health', (_req: Request, res: Response) => {
     status: 'ok',
     service: 'ledgerguard-api',
     environment: env.NODE_ENV,
+    demoMode: env.DEMO_MODE,
+    nodeVersion: process.version,
     uptimeSeconds: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
   });
@@ -119,11 +131,26 @@ app.get('/ready', async (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const [mongodb, redis] = await Promise.all([getControlDbHealthStatus(), getRedisHealthStatus()]);
   const poolStats = tenantConnectionManager.getPoolStats();
-  const allReady = mongodb.status === 'ok' && redis.status === 'ok';
+
+  const degradedReasons: string[] = [];
+  if (serverShuttingDown) {
+    degradedReasons.push('server_shutting_down');
+  }
+  if (mongodb.status !== 'ok') {
+    degradedReasons.push('control_db_unavailable');
+  }
+  if (redis.status !== 'ok') {
+    degradedReasons.push('redis_unavailable');
+  }
+
+  const allReady = !serverShuttingDown && mongodb.status === 'ok' && redis.status === 'ok';
+  const status = serverShuttingDown ? 'shutting_down' : allReady ? 'ready' : 'degraded';
 
   res.status(allReady ? 200 : 503).json({
-    status: allReady ? 'ready' : 'degraded',
+    status,
     service: 'ledgerguard-api',
+    demoMode: env.DEMO_MODE,
+    degradedReasons,
     checks: {
       mongodb: mongodb.status,
       redis: redis.status,

@@ -76,6 +76,8 @@ export const Navbar: React.FC = () => {
               <span>
                 {readiness.status === 'ready'
                   ? 'API READY'
+                  : readiness.status === 'shutting_down'
+                  ? 'DRAINING'
                   : readiness.status === 'degraded'
                   ? 'DEGRADED'
                   : 'API OFFLINE'}
