@@ -1,5 +1,6 @@
 import { getStoredKeyPair, signClientRequest } from '../utils/crypto';
 import { normalizeReadinessPayload, SystemReadiness } from '../utils/health';
+import { resolveApiEndpointUrl } from '../utils/format';
 import type {
   LoginInput,
   LoginResponse,
@@ -30,12 +31,7 @@ export function resolveApiUrl(path: string, configuredBase?: string): string {
     configuredBase !== undefined
       ? configuredBase
       : (import.meta as { env?: { VITE_API_URL?: string } }).env?.VITE_API_URL;
-  const configured = envBase?.trim();
-  if (!configured) {
-    return path;
-  }
-  const normalizedBase = configured.replace(/\/+$/, '').replace(/\/api\/v1$/, '');
-  return `${normalizedBase}${path}`;
+  return resolveApiEndpointUrl(path, envBase);
 }
 
 export function getAccessToken(): string | null {

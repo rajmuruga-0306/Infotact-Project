@@ -9,6 +9,7 @@ import {
   validateUsageUnits,
   shouldRetryApiError,
   isSessionRejectedError,
+  resolveApiEndpointUrl,
 } from '../src/utils/format.ts';
 import { normalizeReadinessPayload } from '../src/utils/health.ts';
 
@@ -100,6 +101,19 @@ describe('API Error Formatting & Client Validation Helpers', () => {
     // Friendly messages for timeout & revoked sessions
     assert.match(formatApiError({ code: 'REQUEST_TIMEOUT', message: 'timeout' }), /timed out/i);
     assert.match(formatApiError({ code: 'SESSION_REVOKED', message: 'revoked' }), /revoked/i);
+  });
+
+  it('normalizes API endpoint URLs consistently across proxy and split-origin builds', () => {
+    assert.equal(resolveApiEndpointUrl('/api/v1/ledger/balance', undefined), '/api/v1/ledger/balance');
+    assert.equal(resolveApiEndpointUrl('/api/v1/ledger/balance', '   '), '/api/v1/ledger/balance');
+    assert.equal(
+      resolveApiEndpointUrl('/api/v1/usage/analytics?range=30d', 'https://api.example.com/api/v1/'),
+      'https://api.example.com/api/v1/usage/analytics?range=30d'
+    );
+    assert.equal(
+      resolveApiEndpointUrl('/ready', 'http://localhost:7860/api/v1'),
+      'http://localhost:7860/ready'
+    );
   });
 });
 

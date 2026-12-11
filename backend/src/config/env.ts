@@ -52,7 +52,12 @@ export const envSchema = z
     JWT_PREVIOUS_PUBLIC_KEY: z.string().optional(),
     JWT_ISSUER: z.string().min(1).default('ledgerguard-gateway'),
     JWT_AUDIENCE: z.string().min(1).default('ledgerguard-api'),
-    JWT_EXPIRES_IN: z.coerce.number().int().positive().default(900),
+    JWT_EXPIRES_IN: z.coerce
+      .number()
+      .int()
+      .min(60, 'JWT_EXPIRES_IN must be at least 60 seconds')
+      .max(86400, 'JWT_EXPIRES_IN must not exceed 86400 seconds (24 hours)')
+      .default(900),
 
     // CORS & Cookies
     CORS_ORIGINS: z
@@ -81,6 +86,23 @@ export const envSchema = z
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
   })
   .superRefine((data, ctx) => {
+    const hasPrevId = Boolean(data.JWT_PREVIOUS_KEY_ID?.trim());
+    const hasPrevKey = Boolean(data.JWT_PREVIOUS_PUBLIC_KEY?.trim());
+    if (hasPrevId && !hasPrevKey) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['JWT_PREVIOUS_PUBLIC_KEY'],
+        message: 'JWT_PREVIOUS_PUBLIC_KEY must be provided when JWT_PREVIOUS_KEY_ID is set',
+      });
+    }
+    if (hasPrevKey && !hasPrevId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['JWT_PREVIOUS_KEY_ID'],
+        message: 'JWT_PREVIOUS_KEY_ID must be provided when JWT_PREVIOUS_PUBLIC_KEY is set',
+      });
+    }
+
     if (data.NODE_ENV === 'production') {
       if (data.DEMO_MODE) {
         ctx.addIssue({

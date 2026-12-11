@@ -115,7 +115,7 @@ All backend environment variables are validated at startup via Zod in `backend/s
 | `JWT_PREVIOUS_PUBLIC_KEY` | No | — | Optional Base64-encoded PEM public key for previous `kid`. |
 | `JWT_ISSUER` | No | `ledgerguard-gateway` | Expected JWT `iss` claim. |
 | `JWT_AUDIENCE` | No | `ledgerguard-api` | Expected JWT `aud` claim. |
-| `JWT_EXPIRES_IN` | No | `900` | Access token lifetime in seconds (15 minutes). |
+| `JWT_EXPIRES_IN` | No | `900` | Access token lifetime in seconds (bounded between `60` and `86400`; defaults to `900` / 15m). |
 | `CORS_ORIGINS` | Yes | — | Comma-separated exact `http(s)://` origins (no trailing slashes, wildcard `*` prohibited). |
 | `COOKIE_DOMAIN` | No | — | Optional shared parent domain (e.g. `.example.com`) enabling `SameSite=Lax` cookies across subdomains; omit for `SameSite=None; Secure`. |
 | `RATE_LIMIT_WINDOW_MS` | No | `60000` | General rate-limiter window (ms). |
@@ -232,9 +232,10 @@ npm run typecheck
 # Run full automated test suite (Backend Vitest suites + Frontend Node tests)
 npm test
 
-# Run specific backend integration and end-to-end test suites
+# Run specific backend integration and unit test suites
 npm test --workspace=backend -- tests/e2eWorkflow.integration.test.ts
 npm test --workspace=backend -- tests/reliabilityAndSecurity.integration.test.ts
+npm test --workspace=backend -- tests/securityRegression.unit.test.ts
 npm test --workspace=backend -- tests/usage.integration.test.ts
 npm test --workspace=backend -- tests/ledger.integration.test.ts
 

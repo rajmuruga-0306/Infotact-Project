@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -38,6 +38,17 @@ export const LiveLedgerFeed: React.FC = () => {
   const [usageBilled, setUsageBilled] = useState<'all' | 'true' | 'false'>('all');
 
   const [auditPage, setAuditPage] = useState(1);
+
+  // Reset tenant-local pagination, filters, and expanded row when organization changes
+  useEffect(() => {
+    setExpandedId(null);
+    setTxPage(1);
+    setTxStatus('');
+    setTxType('');
+    setUsagePage(1);
+    setUsageBilled('all');
+    setAuditPage(1);
+  }, [orgId]);
 
   const {
     data: txData,

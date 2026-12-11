@@ -115,4 +115,27 @@ describe('Environment Configuration Validation', () => {
       })
     ).toThrow(/JWT_PREVIOUS_PUBLIC_KEY/);
   });
+
+  it('validates paired key rotation settings and JWT_EXPIRES_IN bounds', () => {
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        JWT_PREVIOUS_KEY_ID: 'lg-gw-0',
+      })
+    ).toThrow(/JWT_PREVIOUS_PUBLIC_KEY must be provided/);
+
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        JWT_PREVIOUS_PUBLIC_KEY: validProductionEnv.JWT_PUBLIC_KEY,
+      })
+    ).toThrow(/JWT_PREVIOUS_KEY_ID must be provided/);
+
+    expect(() =>
+      validateEnv({
+        ...validProductionEnv,
+        JWT_EXPIRES_IN: '10',
+      })
+    ).toThrow(/JWT_EXPIRES_IN must be at least 60 seconds/);
+  });
 });

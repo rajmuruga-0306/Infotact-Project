@@ -173,3 +173,16 @@ export function validateUsageUnits(units: number): string | null {
   }
   return null;
 }
+
+/**
+ * Resolves a canonical API route path against an optional configured VITE_API_URL base
+ * while preserving the `/api/v1/...` path for RSA request signing.
+ */
+export function resolveApiEndpointUrl(path: string, configuredBase?: string): string {
+  const configured = configuredBase?.trim();
+  if (!configured) {
+    return path;
+  }
+  const normalizedBase = configured.replace(/\/+$/, '').replace(/\/api\/v1$/, '');
+  return `${normalizedBase}${path}`;
+}

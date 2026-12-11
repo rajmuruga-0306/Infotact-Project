@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { usageApi } from '../api/apiClient';
@@ -28,6 +28,11 @@ export const UsageMeterForm: React.FC = () => {
   const [settleImmediately, setSettleImmediately] = useState<boolean>(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const actionLockRef = useRef(false);
+
+  // Clear previous tenant notification banner when switching organizations
+  useEffect(() => {
+    setFeedback(null);
+  }, [orgId]);
 
   // Fetch active graduated pricing plans scoped to organization
   const {
