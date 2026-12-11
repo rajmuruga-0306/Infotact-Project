@@ -116,9 +116,15 @@ export class LedgerController {
       } else if (message.includes('REFUND_EXCEEDS_ORIGINAL_AMOUNT')) {
         statusCode = 422;
         errorCode = 'REFUND_EXCEEDS_ORIGINAL_AMOUNT';
+      } else if (message.includes('CURRENCY_MISMATCH')) {
+        statusCode = 422;
+        errorCode = 'CURRENCY_MISMATCH';
       } else if (message.includes('INVALID_REFUND_TARGET')) {
         statusCode = 422;
         errorCode = 'INVALID_REFUND_TARGET';
+      } else if (message.includes('ACCOUNT_NOT_FOUND')) {
+        statusCode = 404;
+        errorCode = 'ACCOUNT_NOT_FOUND';
       } else if (message.includes('ORIGINAL_TRANSACTION_NOT_FOUND')) {
         statusCode = 404;
         errorCode = 'ORIGINAL_TRANSACTION_NOT_FOUND';

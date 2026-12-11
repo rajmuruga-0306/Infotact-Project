@@ -337,6 +337,26 @@ export class UsageService {
     };
   }
 
+  private assertSettlementScopeMatch(
+    existingTxn: ITransaction,
+    expectedScope: { resource: string; startDate: string | null; endDate: string | null },
+    idempotencyKey?: string
+  ): void {
+    const existingScope = existingTxn.metadata?.settlementScope as
+      | { resource?: string; startDate?: string | null; endDate?: string | null }
+      | undefined;
+
+    const resourceMatches = existingTxn.resource === expectedScope.resource;
+    const startMatches = !existingScope || (existingScope.startDate ?? null) === expectedScope.startDate;
+    const endMatches = !existingScope || (existingScope.endDate ?? null) === expectedScope.endDate;
+
+    if (!resourceMatches || !startMatches || !endMatches) {
+      throw new Error(
+        `IDEMPOTENCY_PAYLOAD_MISMATCH: Settlement idempotency key '${idempotencyKey}' was previously used with a different settlement scope`
+      );
+    }
+  }
+
   /**
    * Aggregates all unbilled usage records and settles them into a single consolidated ledger charge.
    */
@@ -347,16 +367,17 @@ export class UsageService {
   }> {
     const { input, actorId, orgId, signatureKeyId, models, requestId, clientIp, redisClient = getRedisClient() } = params;
     const expectedResource = input.resource || 'aggregated_usage_settlement';
+    const expectedScope = {
+      resource: expectedResource,
+      startDate: input.startDate ?? null,
+      endDate: input.endDate ?? null,
+    };
 
     // Pre-lock idempotency fast-path if settlement is already posted and all records are billed
     if (input.idempotencyKey) {
       const preExisting = await models.Transaction.findOne({ idempotencyKey: `settle:${orgId}:${input.idempotencyKey}` });
       if (preExisting && (preExisting.status === 'POSTED' || preExisting.status === 'SUCCEEDED')) {
-        if (preExisting.resource !== expectedResource) {
-          throw new Error(
-            `IDEMPOTENCY_PAYLOAD_MISMATCH: Settlement idempotency key '${input.idempotencyKey}' was previously used for resource '${preExisting.resource}', cannot reuse for '${expectedResource}'`
-          );
-        }
+        this.assertSettlementScopeMatch(preExisting, expectedScope, input.idempotencyKey);
         const settledRecordIds = (preExisting.metadata?.settledRecordIds as string[]) || [];
         const stillUnbilledCount =
           settledRecordIds.length > 0
@@ -383,11 +404,7 @@ export class UsageService {
       if (input.idempotencyKey) {
         const postContest = await models.Transaction.findOne({ idempotencyKey: `settle:${orgId}:${input.idempotencyKey}` });
         if (postContest && (postContest.status === 'POSTED' || postContest.status === 'SUCCEEDED')) {
-          if (postContest.resource !== expectedResource) {
-            throw new Error(
-              `IDEMPOTENCY_PAYLOAD_MISMATCH: Settlement idempotency key '${input.idempotencyKey}' was previously used for resource '${postContest.resource}', cannot reuse for '${expectedResource}'`
-            );
-          }
+          this.assertSettlementScopeMatch(postContest, expectedScope, input.idempotencyKey);
           const settledRecordIds = (postContest.metadata?.settledRecordIds as string[]) || [];
           return {
             settledCount:
@@ -424,11 +441,7 @@ export class UsageService {
 
       // If an existing POSTED settlement transaction exists, validate scope & recover any unbilled records that belonged to it
       if (existingTxn && existingTxn.status === 'POSTED') {
-        if (existingTxn.resource !== expectedResource) {
-          throw new Error(
-            `IDEMPOTENCY_PAYLOAD_MISMATCH: Settlement idempotency key '${input.idempotencyKey}' was previously used for resource '${existingTxn.resource}', cannot reuse for '${expectedResource}'`
-          );
-        }
+        this.assertSettlementScopeMatch(existingTxn, expectedScope, input.idempotencyKey);
         const settledRecordIds = (existingTxn.metadata?.settledRecordIds as string[]) || [];
         if (settledRecordIds.length > 0) {
           await models.UsageRecord.updateMany(
@@ -453,6 +466,11 @@ export class UsageService {
 
       let totalCostMinor = 0n;
       for (const rec of unbilledRecords) {
+        if (!Number.isFinite(rec.units) || rec.units <= 0 || rec.costMinor < 0n) {
+          throw new Error(
+            `INVALID_USAGE_RECORD: Usage record '${rec._id}' contains invalid units (${rec.units}) or negative costMinor (${rec.costMinor})`
+          );
+        }
         totalCostMinor += rec.costMinor;
       }
 
@@ -473,7 +491,7 @@ export class UsageService {
           if (batchTxn && (batchTxn.status === 'POSTED' || batchTxn.status === 'SUCCEEDED')) {
             const unbilledIds = unbilledRecords.map((r) => r._id);
             await models.UsageRecord.updateMany(
-              { _id: { $in: unbilledIds } },
+              { _id: { $in: unbilledIds }, billed: false },
               { $set: { billed: true, transactionId: batchTxn._id } }
             );
             return {
@@ -482,6 +500,11 @@ export class UsageService {
               transaction: batchTxn,
             };
           }
+        }
+
+        const lockStillOwnedBeforeCharge = await verifyLockOwnership(settleLockKey, settleLock.token, watchdog, redisClient);
+        if (!lockStillOwnedBeforeCharge) {
+          throw new Error('LOCK_LOST: Settlement lock ownership was lost before ledger charge. Settlement run aborted.');
         }
 
         const requestHash = createHash('sha256')
@@ -493,7 +516,7 @@ export class UsageService {
             type: 'charge',
             amountMinor: serializeMinorUnit(totalCostMinor),
             currency: 'USD',
-            resource: input.resource || 'aggregated_usage_settlement',
+            resource: expectedResource,
           },
           idempotencyKey: txnIdempotencyKey,
           requestHash,
@@ -506,6 +529,7 @@ export class UsageService {
           redisClient,
           metadata: {
             settledRecordIds: sortedIds,
+            settlementScope: expectedScope,
           },
         });
 
@@ -515,12 +539,46 @@ export class UsageService {
           throw new Error('LOCK_LOST: Settlement lock ownership was lost during processing. Settlement run aborted.');
         }
 
-        // Mark records as billed with the transaction ID
+        // Mark records as billed with the transaction ID; auto-refund orphaned charge if persistence fails
         const unbilledIds = unbilledRecords.map((r) => r._id);
-        await models.UsageRecord.updateMany(
-          { _id: { $in: unbilledIds }, billed: false },
-          { $set: { billed: true, transactionId: postedTxn._id } }
-        );
+        try {
+          await models.UsageRecord.updateMany(
+            { _id: { $in: unbilledIds }, billed: false },
+            { $set: { billed: true, transactionId: postedTxn._id } }
+          );
+        } catch (updateErr: unknown) {
+          try {
+            await this.ledger.processTransaction({
+              input: {
+                type: 'refund',
+                amountMinor: serializeMinorUnit(totalCostMinor),
+                currency: 'USD',
+                resource: expectedResource,
+                originalTransactionId: postedTxn._id.toString(),
+              },
+              idempotencyKey: `refund:orphan_settle:${postedTxn.idempotencyKey}`,
+              requestHash: createHash('sha256').update(`refund:orphan_settle:${postedTxn._id}`).digest('hex'),
+              signatureKeyId,
+              actorId,
+              orgId,
+              models,
+              clientIp,
+              requestId,
+              redisClient,
+              metadata: {
+                reason: 'AUTO_REFUND_ORPHANED_SETTLEMENT_CHARGE',
+                originalTransactionId: postedTxn._id.toString(),
+              },
+            });
+          } catch (refundErr: unknown) {
+            // eslint-disable-next-line no-console
+            console.error(
+              '[Critical]: Failed to refund orphaned settlement charge after updateMany failure',
+              refundErr instanceof Error ? refundErr.message : 'Refund error'
+            );
+          }
+          throw updateErr;
+        }
       } else {
         // Mark zero-cost buffered records as billed so they are not re-aggregated repeatedly
         const unbilledIds = unbilledRecords.map((r) => r._id);

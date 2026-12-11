@@ -870,5 +870,44 @@ describe('Double-Entry Ledger Engine & ACID Transactions Integration Tests (Phas
       }
       expect(totalDebits).toBe(totalCredits);
     });
+
+    it('rejects refund with currency mismatch (422 CURRENCY_MISMATCH) without altering ledger state', async () => {
+      const path = '/api/v1/ledger/transactions';
+      const chargeBody = {
+        type: 'charge',
+        amountMinor: 600,
+        currency: 'USD',
+        resource: 'currency_guard_check',
+      };
+      const chargeRes = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAccessToken}`)
+        .set('Idempotency-Key', 'idem_currency_charge_013')
+        .set(signRequest('POST', path, chargeBody))
+        .send(chargeBody);
+      expect(chargeRes.status).toBe(201);
+
+      const primaryBefore = (await tenantModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor;
+      const entriesBefore = await tenantModels.LedgerEntry.countDocuments();
+
+      const eurRefundBody = {
+        type: 'refund',
+        amountMinor: 200,
+        currency: 'EUR',
+        resource: 'currency_guard_check',
+        originalTransactionId: chargeRes.body._id,
+      };
+      const refundRes = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${validAccessToken}`)
+        .set('Idempotency-Key', 'idem_currency_refund_014')
+        .set(signRequest('POST', path, eurRefundBody))
+        .send(eurRefundBody);
+
+      expect(refundRes.status).toBe(422);
+      expect(refundRes.body.error.code).toBe('CURRENCY_MISMATCH');
+      expect((await tenantModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor).toBe(primaryBefore);
+      expect(await tenantModels.LedgerEntry.countDocuments()).toBe(entriesBefore);
+    });
   });
 });

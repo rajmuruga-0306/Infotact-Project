@@ -196,7 +196,10 @@ export class LedgerService {
 
             if (!updatedAccount) {
               const current = await models.Account.findOne({ accountRef: 'PRIMARY' }).session(session);
-              if (current && current.balanceMinor + current.creditLimitMinor < amountMinor) {
+              if (!current) {
+                throw new Error('ACCOUNT_NOT_FOUND: Primary tenant account not initialized');
+              }
+              if (current.balanceMinor + current.creditLimitMinor < amountMinor) {
                 throw new Error('INSUFFICIENT_FUNDS: Available balance and credit limit exceeded');
               }
               throw new Error('MONTHLY_LIMIT_EXCEEDED: Transaction exceeds monthly spending limit');
@@ -294,6 +297,7 @@ export class LedgerService {
                 _id: new Types.ObjectId(input.originalTransactionId),
                 status: 'POSTED',
                 type: 'charge',
+                currency: input.currency,
                 $expr: {
                   $lte: [{ $add: ['$refundedAmountMinor', amountMinor] }, '$amountMinor'],
                 },
@@ -312,6 +316,11 @@ export class LedgerService {
               if (existingCharge.status !== 'POSTED' || existingCharge.type !== 'charge') {
                 throw new Error('INVALID_REFUND_TARGET: Only posted charge transactions can be refunded');
               }
+              if (existingCharge.currency !== input.currency) {
+                throw new Error(
+                  `CURRENCY_MISMATCH: Refund currency '${input.currency}' does not match original charge currency '${existingCharge.currency}'`
+                );
+              }
               throw new Error(
                 `REFUND_EXCEEDS_ORIGINAL_AMOUNT: Cumulative refunds (${existingCharge.refundedAmountMinor} + ${amountMinor}) exceed original charge amount (${existingCharge.amountMinor})`
               );
@@ -323,6 +332,9 @@ export class LedgerService {
               { $inc: { balanceMinor: amountMinor } },
               { session, new: true }
             );
+            if (!updatedAccount) {
+              throw new Error('ACCOUNT_NOT_FOUND: Primary tenant account not initialized');
+            }
 
             // Virtual clearing account debited (balance decreases)
             const updatedClearing = await models.Account.findOneAndUpdate(

@@ -295,6 +295,17 @@ export class UsageController {
       return;
     }
 
+    if (message.startsWith('INVALID_USAGE_RECORD')) {
+      res.status(422).json({
+        error: {
+          code: 'INVALID_USAGE_RECORD',
+          message: sanitizeErrorMessage(message, 'Invalid usage record encountered during settlement'),
+          requestId,
+        },
+      });
+      return;
+    }
+
     if (message.startsWith('INSUFFICIENT_FUNDS')) {
       res.status(402).json({
         error: {

@@ -1333,5 +1333,129 @@ describe('Usage Metering, Aggregation & Tiered Billing Integration Tests (Phase 
       expect(await tenantModels.UsageRecord.countDocuments()).toBe(usageCountBefore);
       brokenRedis.disconnect();
     });
+
+    it('rejects settlement idempotency reuse when startDate scope differs (409 IDEMPOTENCY_PAYLOAD_MISMATCH)', async () => {
+      const recordPath = '/api/v1/usage/record';
+      const settlePath = '/api/v1/usage/aggregate-and-settle';
+
+      const recBody = {
+        resource: 'storage_gb',
+        units: 4,
+        costMinor: 120,
+        idempotencyKey: 'scope_check_usage_01',
+        settleImmediately: false,
+      };
+      const recRes = await request(app)
+        .post(recordPath)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', recordPath, recBody))
+        .send(recBody);
+      expect(recRes.status).toBe(201);
+
+      const scope1 = {
+        resource: 'storage_gb',
+        startDate: '2026-12-01T00:00:00.000Z',
+        idempotencyKey: 'scope_check_settle_01',
+      };
+      const firstSettle = await request(app)
+        .post(settlePath)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', settlePath, scope1))
+        .send(scope1);
+      expect(firstSettle.status).toBe(200);
+      expect(firstSettle.body.settledCount).toBe(1);
+
+      // Replay same idempotencyKey + resource, but different startDate -> must be rejected
+      const scope2 = {
+        resource: 'storage_gb',
+        startDate: '2026-12-05T00:00:00.000Z',
+        idempotencyKey: 'scope_check_settle_01',
+      };
+      const mismatchRes = await request(app)
+        .post(settlePath)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', settlePath, scope2))
+        .send(scope2);
+      expect(mismatchRes.status).toBe(409);
+      expect(mismatchRes.body.error.code).toBe('IDEMPOTENCY_PAYLOAD_MISMATCH');
+    });
+
+    it('validates usage records before settlement (INVALID_USAGE_RECORD) and auto-refunds orphaned settlement charges on updateMany failure', async () => {
+      // 1. Corrupt negative costMinor bypassed schema via raw collection insert
+      await tenantModels.UsageRecord.collection.insertOne({
+        resource: 'corrupt_check',
+        units: 5,
+        costMinor: -50n,
+        ts: new Date(),
+        billed: false,
+      });
+
+      const primaryBeforeCorrupt = (await tenantModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor;
+      await expect(
+        usageService.aggregateAndSettle({
+          input: { resource: 'corrupt_check', idempotencyKey: 'corrupt_settle_01' },
+          actorId: tenantAlphaUserId,
+          orgId: tenantAlphaOrgId,
+          signatureKeyId: 'key_alpha_1',
+          models: tenantModels,
+          requestId: 'req_corrupt',
+          clientIp: '127.0.0.1',
+          redisClient,
+        })
+      ).rejects.toThrow('INVALID_USAGE_RECORD');
+      expect((await tenantModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor).toBe(primaryBeforeCorrupt);
+      await tenantModels.UsageRecord.deleteMany({ resource: 'corrupt_check' });
+
+      // 2. Orphaned settlement charge auto-refunded when updateMany throws after processTransaction commit
+      await usageService.recordUsage({
+        input: {
+          resource: 'orphan_settle_check',
+          units: 10,
+          costMinor: 450,
+          idempotencyKey: 'orphan_settle_rec_01',
+          settleImmediately: false,
+        },
+        actorId: tenantAlphaUserId,
+        orgId: tenantAlphaOrgId,
+        signatureKeyId: 'key_alpha_1',
+        models: tenantModels,
+        requestId: 'req_orphan_rec',
+        clientIp: '127.0.0.1',
+        redisClient,
+      });
+
+      const primaryBeforeOrphan = (await tenantModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor;
+      const clearingBeforeOrphan = (await tenantModels.Account.findOne({ accountRef: VIRTUAL_CLEARING_ACCOUNT }))!.balanceMinor;
+
+      const updateSpy = vi
+        .spyOn(tenantModels.UsageRecord, 'updateMany')
+        .mockRejectedValueOnce(new Error('Simulated UsageRecord updateMany failure'));
+
+      await expect(
+        usageService.aggregateAndSettle({
+          input: { resource: 'orphan_settle_check', idempotencyKey: 'orphan_settle_run_01' },
+          actorId: tenantAlphaUserId,
+          orgId: tenantAlphaOrgId,
+          signatureKeyId: 'key_alpha_1',
+          models: tenantModels,
+          requestId: 'req_orphan_settle',
+          clientIp: '127.0.0.1',
+          redisClient,
+        })
+      ).rejects.toThrow('Simulated UsageRecord updateMany failure');
+
+      updateSpy.mockRestore();
+
+      // Net account & clearing balances must be unchanged (charge + automatic orphan refund)
+      expect((await tenantModels.Account.findOne({ accountRef: 'PRIMARY' }))!.balanceMinor).toBe(primaryBeforeOrphan);
+      expect((await tenantModels.Account.findOne({ accountRef: VIRTUAL_CLEARING_ACCOUNT }))!.balanceMinor).toBe(
+        clearingBeforeOrphan
+      );
+      const stillUnbilled = await tenantModels.UsageRecord.findOne({ idempotencyKey: 'orphan_settle_rec_01' });
+      expect(stillUnbilled!.billed).toBe(false);
+
+      // Clean up unbilled test record so later tests remain isolated
+      await tenantModels.UsageRecord.deleteMany({ resource: 'orphan_settle_check' });
+    });
   });
 });
