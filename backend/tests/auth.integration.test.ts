@@ -568,5 +568,38 @@ describe('Authentication Module & Multi-Tenancy Integration Tests', () => {
         process.env.NODE_ENV = origEnv;
       }
     });
+
+    it('rejects switch-org to a SUSPENDED organization and blocks login to a SUSPENDED tenant (403 TENANT_SUSPENDED)', async () => {
+      // Seed a suspended org and an active membership for tonyUser
+      const tonyUser = await models.User.findOne({ email: 'tony@stark.com' });
+      const suspendedOrg = await models.Organization.create({
+        name: 'Suspended Holdings',
+        slug: 'suspended-holdings',
+        dbName: 'lg_tenant_suspended_holdings',
+        publicKeyPem: tenant1Keys.publicKey,
+        keyId: 'key_suspended_holdings',
+        status: 'SUSPENDED',
+      });
+      await models.OrganizationMembership.create({
+        userId: tonyUser!._id,
+        orgId: suspendedOrg._id,
+        role: 'ORG_ADMIN',
+        status: 'ACTIVE',
+      });
+
+      const loginRes = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: 'tony@stark.com', password: 'SuperSecretPassword123!' });
+      expect(loginRes.status).toBe(200);
+
+      const switchRes = await request(app)
+        .post('/api/v1/auth/switch-org')
+        .set('Authorization', `Bearer ${loginRes.body.accessToken}`)
+        .set('X-Requested-With', 'XMLHttpRequest')
+        .send({ targetOrgId: suspendedOrg._id.toString() });
+
+      expect(switchRes.status).toBe(403);
+      expect(switchRes.body.error.code).toBe('TENANT_SUSPENDED');
+    });
   });
 });

@@ -174,17 +174,21 @@ export class AuthService {
       throw new Error('INVALID_CREDENTIALS: Email or password incorrect');
     }
 
-    // Resolve primary active organization membership
+    // Resolve primary active organization membership belonging to an ACTIVE organization
     const memberships = await this.models.OrganizationMembership.find({
       userId: user._id,
       status: 'ACTIVE',
     }).populate<{ orgId: { _id: string; name: string; slug: string; status: string; keyId: string } }>('orgId');
 
-    if (!memberships.length || !memberships[0] || !memberships[0].orgId) {
+    const activeMembership = memberships.find((m) => m.orgId && m.orgId.status === 'ACTIVE');
+    if (!activeMembership || !activeMembership.orgId) {
+      if (memberships.some((m) => m.orgId && m.orgId.status !== 'ACTIVE')) {
+        throw new Error('TENANT_SUSPENDED: Your organization account is currently suspended');
+      }
       throw new Error('NO_ACTIVE_MEMBERSHIP: User does not belong to any active organization');
     }
 
-    const primaryMembership = memberships[0];
+    const primaryMembership = activeMembership;
     const org = primaryMembership.orgId;
 
     // Issue fresh refresh token family
@@ -341,20 +345,27 @@ export class AuthService {
     expiresIn: number;
     organization: { id: string; name: string; slug: string; role: string };
   }> {
-    // 1. Verify active membership in target organization
+    // 1. Verify active membership in target organization and ensure org + user are active
     const membership = await this.models.OrganizationMembership.findOne({
       userId,
       orgId: input.targetOrgId,
       status: 'ACTIVE',
-    }).populate<{ orgId: { _id: string; name: string; slug: string } }>('orgId');
+    }).populate<{ orgId: { _id: string; name: string; slug: string; status: string; keyId?: string } }>('orgId');
 
     if (!membership || !membership.orgId) {
       throw new Error('FORBIDDEN: User does not hold an active membership in the target organization');
     }
 
     const org = membership.orgId;
+    if (org.status !== 'ACTIVE') {
+      throw new Error(`TENANT_SUSPENDED: Target organization '${org.slug}' is currently ${org.status.toLowerCase()}`);
+    }
+
     const user = await this.models.User.findById(userId);
     if (!user) throw new Error('USER_NOT_FOUND');
+    if (!user.isActive) {
+      throw new Error('USER_INACTIVE: User account has been deactivated');
+    }
 
     // 2. Immediately revoke old family in Redis
     await revokeFamily(oldFamilyId, 900, this.redis);

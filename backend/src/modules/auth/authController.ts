@@ -55,12 +55,17 @@ export class AuthController {
     } catch (err: unknown) {
       const rawMessage = err instanceof Error ? err.message : 'Login failed';
       const isAuthError = rawMessage.includes('INVALID_CREDENTIALS') || rawMessage.includes('USER_INACTIVE');
-      const safeFallback = isAuthError ? 'Invalid email or password' : 'Login failed';
+      const isSuspended = rawMessage.includes('TENANT_SUSPENDED');
+      const safeFallback = isSuspended
+        ? 'Organization is suspended'
+        : isAuthError
+        ? 'Invalid email or password'
+        : 'Login failed';
       const message = sanitizeErrorMessage(rawMessage, safeFallback);
 
-      res.status(isAuthError ? 401 : 400).json({
+      res.status(isSuspended ? 403 : isAuthError ? 401 : 400).json({
         error: {
-          code: isAuthError ? 'UNAUTHORIZED' : 'LOGIN_FAILED',
+          code: isSuspended ? 'TENANT_SUSPENDED' : isAuthError ? 'UNAUTHORIZED' : 'LOGIN_FAILED',
           message,
           requestId,
         },
@@ -168,15 +173,26 @@ export class AuthController {
       res.status(200).json(responseBody);
     } catch (err: unknown) {
       const rawMessage = err instanceof Error ? err.message : 'Failed to switch organization';
-      const isForbidden = rawMessage.includes('FORBIDDEN');
-      const safeFallback = isForbidden
+      const isSuspended = rawMessage.includes('TENANT_SUSPENDED');
+      const isInactive = rawMessage.includes('USER_INACTIVE');
+      const isForbidden = rawMessage.includes('FORBIDDEN') || isSuspended || isInactive;
+      const code = isSuspended
+        ? 'TENANT_SUSPENDED'
+        : isInactive
+        ? 'USER_INACTIVE'
+        : isForbidden
+        ? 'FORBIDDEN'
+        : 'SWITCH_ORG_FAILED';
+      const safeFallback = isSuspended
+        ? 'Target organization is suspended'
+        : isForbidden
         ? 'You do not have active membership in the target organization'
         : 'Failed to switch organization';
       const message = sanitizeErrorMessage(rawMessage, safeFallback);
 
       res.status(isForbidden ? 403 : 400).json({
         error: {
-          code: isForbidden ? 'FORBIDDEN' : 'SWITCH_ORG_FAILED',
+          code,
           message,
           requestId,
         },

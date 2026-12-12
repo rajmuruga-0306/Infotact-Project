@@ -708,5 +708,59 @@ describe('Tenant Request Signing & Multi-Tenant Isolation Integration Tests', ()
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('INVALID_ORG_ID');
     });
+
+    it('rejects non-ObjectId userId context, x-organization-id spoofing, and deactivated users', async () => {
+      const path = '/api/v1/tenant/action';
+      const payload = { resource: 'hardened_ctx', units: 1, costMinor: 10 };
+
+      // 1. Forged non-ObjectId userId cannot bypass OrganizationMembership verification
+      const forgedUserRes = await request(app)
+        .post(path)
+        .set('x-test-org-id', tenant1OrgId)
+        .set('x-test-user-id', 'forged-user-bypass')
+        .send(payload);
+      expect(forgedUserRes.status).toBe(401);
+      expect(forgedUserRes.body.error.code).toBe('INVALID_USER_CONTEXT');
+
+      // 2. Spoofing x-organization-id rejected cleanly with 403 CROSS_TENANT_ACCESS_FORBIDDEN
+      const sig = signTenantRequest({
+        privateKeyPem: tenant1Keys.privateKey,
+        keyId: 'key_acme_1',
+        method: 'POST',
+        path,
+        body: payload,
+      });
+      const orgIdHeaderSpoofRes = await request(app)
+        .post(path)
+        .set('x-test-org-id', tenant1OrgId)
+        .set('x-test-user-id', testUserId1)
+        .set('x-organization-id', tenant2OrgId)
+        .set(sig)
+        .send(payload);
+      expect(orgIdHeaderSpoofRes.status).toBe(403);
+      expect(orgIdHeaderSpoofRes.body.error.code).toBe('CROSS_TENANT_ACCESS_FORBIDDEN');
+
+      // 3. Deactivated user rejected cleanly with 403 USER_INACTIVE
+      const inactiveUser = await controlModels.User.create({
+        email: 'deactivated@acme.com',
+        passwordHash: '$2b$12$dummy',
+        fullName: 'Deactivated User',
+        isActive: false,
+      });
+      await controlModels.OrganizationMembership.create({
+        userId: inactiveUser._id,
+        orgId: tenant1OrgId,
+        role: 'ORG_ADMIN',
+        status: 'ACTIVE',
+      });
+
+      const inactiveRes = await request(app)
+        .post(path)
+        .set('x-test-org-id', tenant1OrgId)
+        .set('x-test-user-id', inactiveUser._id.toString())
+        .send(payload);
+      expect(inactiveRes.status).toBe(403);
+      expect(inactiveRes.body.error.code).toBe('USER_INACTIVE');
+    });
   });
 });

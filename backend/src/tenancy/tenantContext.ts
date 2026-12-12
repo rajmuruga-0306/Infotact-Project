@@ -88,57 +88,93 @@ export function createTenantContextMiddleware(options: TenantContextMiddlewareOp
         return;
       }
 
-      // 2. Prevent explicit cross-tenant spoofing via header overrides
-      const headerTenant = (req.headers['x-tenant-id'] || req.headers['x-org-id']) as string | undefined;
-      if (
-        headerTenant &&
-        headerTenant.trim() !== '' &&
-        headerTenant.trim() !== orgId &&
-        headerTenant.trim() !== org.slug
-      ) {
-        res.status(403).json({
+      // 2. Prevent explicit cross-tenant spoofing via header overrides (including array/duplicate headers)
+      const headerCandidates = [
+        req.headers['x-tenant-id'],
+        req.headers['x-org-id'],
+        req.headers['x-organization-id'],
+      ].filter((val) => val !== undefined);
+
+      for (const candidate of headerCandidates) {
+        if (typeof candidate !== 'string') {
+          res.status(403).json({
+            error: {
+              code: 'CROSS_TENANT_ACCESS_FORBIDDEN',
+              message: 'Cross-tenant access forbidden: malformed tenant override header',
+              requestId,
+            },
+          });
+          return;
+        }
+        const trimmed = candidate.trim();
+        if (trimmed !== '' && trimmed !== orgId && trimmed !== org.slug) {
+          res.status(403).json({
+            error: {
+              code: 'CROSS_TENANT_ACCESS_FORBIDDEN',
+              message: `Cross-tenant access forbidden: requested tenant header '${trimmed}' does not match authenticated token organization '${org.slug}'`,
+              requestId,
+            },
+          });
+          return;
+        }
+      }
+
+      // 3. Require valid authenticated user ObjectId and verify active user + membership in control DB
+      if (!req.auth.userId || !Types.ObjectId.isValid(req.auth.userId)) {
+        res.status(401).json({
           error: {
-            code: 'CROSS_TENANT_ACCESS_FORBIDDEN',
-            message: `Cross-tenant access forbidden: requested tenant header '${headerTenant}' does not match authenticated token organization '${org.slug}'`,
+            code: 'INVALID_USER_CONTEXT',
+            message: 'Authenticated user identifier is missing or invalid',
             requestId,
           },
         });
         return;
       }
 
-      // 3. Verify user membership in control DB (if userId is a valid ObjectId)
-      if (req.auth.userId && Types.ObjectId.isValid(req.auth.userId)) {
-        const membership = await controlModels.OrganizationMembership.findOne({
+      const [userRecord, membership] = await Promise.all([
+        controlModels.User.findById(req.auth.userId),
+        controlModels.OrganizationMembership.findOne({
           userId: req.auth.userId,
           orgId: org._id,
+        }),
+      ]);
+
+      if (!userRecord || !userRecord.isActive) {
+        res.status(403).json({
+          error: {
+            code: 'USER_INACTIVE',
+            message: 'User account is inactive or no longer exists',
+            requestId,
+          },
         });
+        return;
+      }
 
-        if (!membership) {
-          res.status(403).json({
-            error: {
-              code: 'CROSS_TENANT_ACCESS_FORBIDDEN',
-              message: `User '${req.auth.userId}' does not have authorized membership in organization '${org.slug}'`,
-              requestId,
-            },
-          });
-          return;
-        }
+      if (!membership) {
+        res.status(403).json({
+          error: {
+            code: 'CROSS_TENANT_ACCESS_FORBIDDEN',
+            message: `User '${req.auth.userId}' does not have authorized membership in organization '${org.slug}'`,
+            requestId,
+          },
+        });
+        return;
+      }
 
-        if (membership.status !== 'ACTIVE') {
-          res.status(403).json({
-            error: {
-              code: 'MEMBERSHIP_SUSPENDED',
-              message: `User membership in organization '${org.slug}' is suspended`,
-              requestId,
-            },
-          });
-          return;
-        }
+      if (membership.status !== 'ACTIVE') {
+        res.status(403).json({
+          error: {
+            code: 'MEMBERSHIP_SUSPENDED',
+            message: `User membership in organization '${org.slug}' is suspended`,
+            requestId,
+          },
+        });
+        return;
+      }
 
-        // Synchronize and enforce real-time DB membership role
-        if (req.auth.role !== membership.role) {
-          req.auth.role = membership.role;
-        }
+      // Synchronize and enforce real-time DB membership role
+      if (req.auth.role !== membership.role) {
+        req.auth.role = membership.role;
       }
 
       // 4. Acquire isolated tenant database connection from pool

@@ -255,6 +255,16 @@ export function createVerifyTenantSignatureMiddleware(options: VerifyTenantSigna
 
     // 5. Anti-Replay: Atomically check and store nonce in Redis
     const orgId = typeof org._id === 'string' ? org._id : org._id.toString();
+    if (req.auth?.orgId && req.auth.orgId !== orgId) {
+      res.status(403).json({
+        error: {
+          code: 'CROSS_TENANT_ACCESS_FORBIDDEN',
+          message: 'Resolved tenant organization does not match authenticated session organization',
+          requestId,
+        },
+      });
+      return;
+    }
     const nonceKey = `nonce:${orgId}:${nonce}`;
     const ttlSeconds = Math.ceil(maxClockSkewMs / 1000);
 
