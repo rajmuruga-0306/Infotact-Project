@@ -216,7 +216,7 @@ All routes require JWT + `tenantContext` + `verifyTenantSignature`.
 | `POST` | `/api/v1/usage/record` | `PLATFORM_ADMIN`, `ORG_ADMIN`, `BILLING_USER` | Records metered usage under a Redis resource lock, computes tiered pricing, and optionally settles immediately (auto-refunds orphaned charge if usage persistence fails). |
 | `POST` | `/api/v1/usage/batch` | `PLATFORM_ADMIN`, `ORG_ADMIN`, `BILLING_USER` | Processes multiple usage records sequentially. |
 | `POST` | `/api/v1/usage/aggregate-and-settle` | `PLATFORM_ADMIN`, `ORG_ADMIN` | Aggregates unbilled usage into a single deterministic idempotent ledger charge. |
-| `GET` | `/api/v1/usage/analytics` | All active org members | Returns KPI summary, spend trends (`7d`, `30d`, `12m`), resource breakdown, and status breakdown. |
+| `GET` | `/api/v1/usage/analytics` | All active org members | Returns KPI summary (including exact server-aggregated `unbilledCount` and `unbilledAmountMinor`), spend trends (`7d`, `30d`, `12m`), resource breakdown, and status breakdown. |
 | `GET` | `/api/v1/usage/records` | All active org members | Paginated usage record query. |
 | `GET` | `/api/v1/usage/pricing-plans` | All active org members | Active graduated pricing tiers per resource. |
 | `GET` | `/api/v1/usage/audit-logs` | All active org members | Paginated tenant-scoped audit trail. |

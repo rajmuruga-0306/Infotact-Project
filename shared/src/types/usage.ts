@@ -58,6 +58,8 @@ export interface AnalyticsSummary {
   limitUsedPercent: number;
   transactionSuccessRate: number;
   totalTransactions: number;
+  unbilledCount?: number;
+  unbilledAmountMinor?: number | string;
   currency: string;
 }
 

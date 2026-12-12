@@ -59,30 +59,17 @@ export const BillingSummaryCard: React.FC<BillingSummaryCardProps> = ({ range })
     refetchInterval: 30000,
   });
 
-  const {
-    data: unbilledData,
-    isLoading: isUnbilledLoading,
-    error: unbilledError,
-    refetch: refetchUnbilled,
-  } = useQuery({
-    queryKey: ['usageRecords', orgId, 'unbilledSummary'],
-    queryFn: () => usageApi.getUsageRecords({ billed: false, page: 1, limit: 100 }),
-    enabled: !!orgId,
-    refetchInterval: 30000,
-  });
-
   const currency = analytics?.summary?.currency || 'USD';
   const statusBreakdown = analytics?.statusBreakdown || [];
   const totalTx = analytics?.summary?.totalTransactions ?? 0;
   const totalSpendMinor = analytics?.summary?.totalSpendMinor ?? 0;
   const totalMeteredUnits = (analytics?.resourceBreakdown || []).reduce((sum, item) => sum + item.totalUnits, 0);
 
-  const unbilledRecords = unbilledData?.records || [];
-  const unbilledTotalCount = unbilledData?.pagination?.total ?? unbilledRecords.length;
-  const unbilledAccruedMinor = unbilledRecords.reduce((sum, rec) => sum + Number(rec.costMinor || 0), 0);
+  const unbilledTotalCount = analytics?.summary?.unbilledCount ?? 0;
+  const unbilledAccruedMinor = analytics?.summary?.unbilledAmountMinor ?? 0;
 
-  const isLoading = isAnalyticsLoading || isUnbilledLoading;
-  const error = analyticsError || unbilledError;
+  const isLoading = isAnalyticsLoading;
+  const error = analyticsError;
 
   return (
     <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5 shadow-lg backdrop-blur-sm">
@@ -109,7 +96,6 @@ export const BillingSummaryCard: React.FC<BillingSummaryCardProps> = ({ range })
             type="button"
             onClick={() => {
               refetchAnalytics();
-              refetchUnbilled();
             }}
             className="mt-1 rounded-md bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition-colors"
           >

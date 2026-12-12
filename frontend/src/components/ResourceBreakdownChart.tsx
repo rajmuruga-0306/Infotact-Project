@@ -117,7 +117,7 @@ export const ResourceBreakdownChart: React.FC<ResourceBreakdownChartProps> = ({ 
                     boxShadow: '0 20px 25px -5px rgb(0 0 0 / 0.5)',
                   }}
                   formatter={(val: number, _name, item) => [
-                    `$${val.toFixed(2)} (${item?.payload?.percentage ?? 0}%)`,
+                    `${formatCurrency(Math.round(val * 100), currency)} (${item?.payload?.percentage ?? 0}%)`,
                     item?.payload?.name || 'Cost',
                   ]}
                 />

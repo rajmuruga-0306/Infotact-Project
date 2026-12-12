@@ -104,24 +104,33 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     });
 
-    socket.io.on('reconnect_attempt', () => {
+    const onReconnectAttempt = () => {
       setConnectionStatus('connecting');
-    });
+    };
 
-    socket.io.on('reconnect', () => {
+    const onReconnect = () => {
       setIsConnected(true);
       setConnectionStatus('connected');
       setConnectionError(null);
-    });
+    };
 
-    socket.io.on('reconnect_failed', () => {
+    const onReconnectFailed = () => {
       setIsConnected(false);
       setConnectionStatus('error');
       setConnectionError('Unable to reconnect to real-time updates after multiple retries.');
-    });
+    };
 
-    // 1. Transaction posted / succeeded
-    const handleTransactionSucceeded = (_payload: TransactionSucceededPayload) => {
+    socket.io.on('reconnect_attempt', onReconnectAttempt);
+    socket.io.on('reconnect', onReconnect);
+    socket.io.on('reconnect_failed', onReconnectFailed);
+
+    // 1. Transaction posted / succeeded (deduplicated across paired events for the same txId)
+    let lastHandledTxId: string | null = null;
+    const handleTransactionSucceeded = (payload: TransactionSucceededPayload) => {
+      if (payload?.transactionId && lastHandledTxId === payload.transactionId) {
+        return;
+      }
+      lastHandledTxId = payload?.transactionId || null;
       setLastEvent({ name: 'transaction:posted', timestamp: new Date().toISOString() });
       // Invalidate relevant react-query caches for instant real-time update
       queryClient.invalidateQueries({ queryKey: ['balance'] });
@@ -202,6 +211,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
 
     return () => {
+      socket.io.off('reconnect_attempt', onReconnectAttempt);
+      socket.io.off('reconnect', onReconnect);
+      socket.io.off('reconnect_failed', onReconnectFailed);
       socket.removeAllListeners();
       socket.disconnect();
       socketRef.current = null;

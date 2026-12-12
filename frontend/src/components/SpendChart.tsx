@@ -134,7 +134,13 @@ export const SpendChart: React.FC<SpendChartProps> = ({ range, onRangeChange }) 
                 fontSize={11}
                 tickLine={false}
                 axisLine={false}
-                tickFormatter={(val: number) => `$${val}`}
+                tickFormatter={(val: number) =>
+                  new Intl.NumberFormat('en-US', {
+                    style: 'currency',
+                    currency: currency || 'USD',
+                    maximumFractionDigits: 0,
+                  }).format(val)
+                }
               />
               <Tooltip
                 contentStyle={{
@@ -145,7 +151,7 @@ export const SpendChart: React.FC<SpendChartProps> = ({ range, onRangeChange }) 
                   boxShadow: '0 20px 25px -5px rgb(0 0 0 / 0.5)',
                 }}
                 formatter={(val: number, _name, item) => [
-                  `$${val.toFixed(2)} (${item?.payload?.count ?? 0} txns)`,
+                  `${formatCurrency(Math.round(val * 100), currency)} (${item?.payload?.count ?? 0} txns)`,
                   'Spend',
                 ]}
                 labelFormatter={(label) => `Period: ${label}`}

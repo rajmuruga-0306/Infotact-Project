@@ -725,19 +725,35 @@ export class UsageService {
       };
     });
 
-    // 5. Status Breakdown Aggregation
-    const statusAgg = await models.Transaction.aggregate([
-      {
-        $match: {
-          createdAt: { $gte: startDate },
+    // 5. Status Breakdown & Exact Unbilled Buffer Aggregation
+    const [statusAgg, unbilledAgg] = await Promise.all([
+      models.Transaction.aggregate([
+        {
+          $match: {
+            createdAt: { $gte: startDate },
+          },
         },
-      },
-      {
-        $group: {
-          _id: '$status',
-          count: { $sum: 1 },
+        {
+          $group: {
+            _id: '$status',
+            count: { $sum: 1 },
+          },
         },
-      },
+      ]),
+      models.UsageRecord.aggregate([
+        {
+          $match: {
+            billed: false,
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            count: { $sum: 1 },
+            amountMinor: { $sum: '$costMinor' },
+          },
+        },
+      ]),
     ]);
 
     const statusBreakdown = statusAgg.map((s) => ({
@@ -745,6 +761,9 @@ export class UsageService {
       count: s.count as number,
       percentage: totalTransactions > 0 ? Math.round((s.count / totalTransactions) * 100) : 0,
     }));
+
+    const unbilledCount = (unbilledAgg[0]?.count as number) || 0;
+    const unbilledAmountMinor = BigInt(unbilledAgg[0]?.amountMinor || 0);
 
     return {
       summary: {
@@ -755,6 +774,8 @@ export class UsageService {
         limitUsedPercent,
         transactionSuccessRate,
         totalTransactions,
+        unbilledCount,
+        unbilledAmountMinor: serializeMinorUnit(unbilledAmountMinor),
         currency: account?.currency || 'USD',
       },
       spendOverTime,

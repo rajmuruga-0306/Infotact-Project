@@ -705,6 +705,43 @@ describe('Usage Metering, Aggregation & Tiered Billing Integration Tests (Phase 
       const postedStatus = res.body.statusBreakdown.find((s: { status: string }) => s.status === 'POSTED');
       expect(postedStatus).toBeDefined();
       expect(postedStatus.count).toBeGreaterThan(0);
+
+      // Unbilled summary fields are present and numeric
+      expect(typeof res.body.summary.unbilledCount).toBe('number');
+      expect(Number(res.body.summary.unbilledAmountMinor)).toBeGreaterThanOrEqual(0);
+    });
+
+    it('accurately aggregates unbilledCount and unbilledAmountMinor and clears after settlement', async () => {
+      const recordPath = '/api/v1/usage/record';
+      const unbilledRes = await request(app)
+        .post(recordPath)
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', recordPath, { resource: 'api_calls', units: 20, costMinor: 325, settleImmediately: false }))
+        .send({ resource: 'api_calls', units: 20, costMinor: 325, settleImmediately: false });
+      expect(unbilledRes.status).toBe(201);
+
+      const analyticsBefore = await request(app)
+        .get('/api/v1/usage/analytics?range=30d')
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('GET', '/api/v1/usage/analytics?range=30d'));
+      expect(analyticsBefore.status).toBe(200);
+      expect(analyticsBefore.body.summary.unbilledCount).toBeGreaterThanOrEqual(1);
+      expect(Number(analyticsBefore.body.summary.unbilledAmountMinor)).toBeGreaterThanOrEqual(325);
+
+      const settleRes = await request(app)
+        .post('/api/v1/usage/aggregate-and-settle')
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('POST', '/api/v1/usage/aggregate-and-settle', { idempotencyKey: 'analytics_unbilled_settle_01' }))
+        .send({ idempotencyKey: 'analytics_unbilled_settle_01' });
+      expect(settleRes.status).toBe(200);
+
+      const analyticsAfter = await request(app)
+        .get('/api/v1/usage/analytics?range=30d')
+        .set('Authorization', `Bearer ${validAlphaAccessToken}`)
+        .set(signRequestAlpha('GET', '/api/v1/usage/analytics?range=30d'));
+      expect(analyticsAfter.status).toBe(200);
+      expect(analyticsAfter.body.summary.unbilledCount).toBe(0);
+      expect(Number(analyticsAfter.body.summary.unbilledAmountMinor)).toBe(0);
     });
   });
 
